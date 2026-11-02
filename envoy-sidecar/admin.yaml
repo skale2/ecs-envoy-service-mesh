@@ -1,0 +1,49 @@
+# Envoy's admin interface can reconfigure and stop it, and has no
+# authentication, so it listens on loopback only. The rest of the VPC (the
+# graph Lambda, the edge NLB's health check) gets a read-only view of it on
+# :9901: GET /ready, /stats and /clusters, and nothing else.
+#
+# entrypoint.sh merges this into every proxy's bootstrap.
+admin:
+    address:
+        socket_address: {address: 127.0.0.1, port_value: 9902}
+
+static_resources:
+    clusters:
+    -   name: envoy_admin
+        type: STATIC
+        connect_timeout: 0.25s
+        load_assignment:
+            cluster_name: envoy_admin
+            endpoints:
+            -   lb_endpoints:
+                -   endpoint:
+                        address:
+                            socket_address: {address: 127.0.0.1, port_value: 9902}
+    listeners:
+    -   name: admin_readonly
+        address:
+            socket_address: {address: 0.0.0.0, port_value: 9901}
+        filter_chains:
+        -   filters:
+            -   name: envoy.filters.network.http_connection_manager
+                typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: admin_readonly
+                    http_filters:
+                    -   name: envoy.filters.http.router
+                        typed_config:
+                            "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                    route_config:
+                        virtual_hosts:
+                        -   name: admin_readonly
+                            domains: ["*"]
+                            routes:
+                            -   match: {path: /ready, headers: [{name: ":method", string_match: {exact: GET}}]}
+                                route: {cluster: envoy_admin}
+                            -   match: {path: /stats, headers: [{name: ":method", string_match: {exact: GET}}]}
+                                route: {cluster: envoy_admin}
+                            -   match: {path: /clusters, headers: [{name: ":method", string_match: {exact: GET}}]}
+                                route: {cluster: envoy_admin}
+                            -   match: {prefix: /}
+                                direct_response: {status: 403}

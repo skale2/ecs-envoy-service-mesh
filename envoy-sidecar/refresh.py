@@ -1,20 +1,9 @@
 """Keeps Envoy's config files in step with S3.
 
-    refresh.py --once   fetch every file now; exit non-zero if any is missing
+    refresh.py --once   fetch every file now, and fail if any is missing
     refresh.py          check every 5 seconds, forever
-
-Each check is a conditional GET: while a file is unchanged, S3 answers 304
-Not Modified with no body, so a quiet mesh costs one small request per file.
-A changed file is written beside the old one and renamed over it, because
-Envoy reloads when it sees a file moved into place.
-
-Envoy reads a cluster's endpoints from a file of its own, so eds.yaml, which
-holds every service's, is split into eds/<service>.yaml here, and only the
-services whose endpoints changed are rewritten.
-
-It is one long-lived process, so a check costs a request rather than a
-program start: a fresh process every 5 seconds costs about half a core.
 """
+
 import hashlib
 import os
 import sys
@@ -25,39 +14,63 @@ import yaml
 from botocore.exceptions import ClientError
 
 BUCKET = os.environ["S3_BUCKET"]
-REGION = os.environ["AWS_REGION"]
 PREFIX = "mesh"
 CONFIG_DIR = "/etc/envoy"
 EDS_DIR = os.path.join(CONFIG_DIR, "eds")
 # Clusters are fetched before endpoints, the reverse of the order the
-# transformer writes them in, so any cluster in a cds.yaml this fetches has its
-# endpoints in the eds.yaml it fetches next.
-FILES = ("cds.yaml", "eds.yaml", "lds.yaml", "rds.yaml")
-INTERVAL_S = 5
+# transformer writes them, so every cluster in a cds.yaml we fetch has its
+# endpoints in the eds.yaml we fetch next.
+FILES = ["cds.yaml", "eds.yaml", "lds.yaml", "rds.yaml"]
+INTERVAL_SECONDS = 5
+
+REGION = os.environ["AWS_REGION"]
 
 s3 = botocore.session.get_session().create_client("s3", region_name=REGION)
 
 
+def main():
+    os.makedirs(EDS_DIR, exist_ok=True)
+    if "--once" in sys.argv:
+        try:
+            refresh()
+        except Exception as e:
+            sys.exit(f"config fetch failed: {e}")
+        return
+
+    # One long-lived process: a check costs a request, not a program start.
+    while True:
+        time.sleep(INTERVAL_SECONDS)
+        try:
+            for name in refresh():
+                print(f"updated {name}", flush=True)
+        except Exception as e:  # tried again on the next pass
+            print(f"refresh failed: {e}", flush=True)
+
+
 def refresh():
-    """One pass over the files. Returns the names of the ones that changed."""
-    new = {name: body for name in FILES if (body := fetch(name)) is not None}
+    """Install every file that changed in S3, and return their names."""
+    changed = {}
+    for name in FILES:
+        body = fetch(name)
+        if body is not None:
+            changed[name] = body
+
     # Endpoints go in first: Envoy rejects a cds.yaml that names a cluster
     # whose endpoints file doesn't exist yet.
-    if "eds.yaml" in new:
-        split_endpoints(new["eds.yaml"])
-    for name, body in new.items():
+    if "eds.yaml" in changed:
+        split_endpoints(changed["eds.yaml"])
+    for name, body in changed.items():
         install(os.path.join(CONFIG_DIR, name), body)
-    return list(new)
+    return list(changed)
 
 
 def fetch(name):
-    """The file's content if S3 has a newer version than ours, else None."""
+    """The file from S3 if it differs from our copy, else None."""
     request = {"Bucket": BUCKET, "Key": f"{PREFIX}/{name}"}
-    ours = _read(os.path.join(CONFIG_DIR, name))
+    ours = read(os.path.join(CONFIG_DIR, name))
     if ours is not None:
-        # A single-part object's ETag is the MD5 of its content, so the copy
-        # on disk names its own version.
-        request["IfNoneMatch"] = '"%s"' % hashlib.md5(ours, usedforsecurity=False).hexdigest()
+        # S3's ETag is the MD5 of the file, so our copy names its own version.
+        request["IfNoneMatch"] = f'"{md5(ours)}"'
     try:
         return s3.get_object(**request)["Body"].read()
     except ClientError as e:
@@ -67,22 +80,26 @@ def fetch(name):
 
 
 def split_endpoints(body):
-    """Write eds/<service>.yaml for each service whose endpoints changed."""
+    """Envoy reads one service's endpoints per file, so eds.yaml becomes
+    eds/<service>.yaml, rewriting only the services whose endpoints changed."""
     for assignment in yaml.safe_load(body)["resources"]:
         path = os.path.join(EDS_DIR, assignment["cluster_name"] + ".yaml")
-        part = yaml.safe_dump({"resources": [assignment]}, sort_keys=False).encode()
-        if _read(path) != part:
-            install(path, part)
+        part = {"resources": [assignment]}
+        text = yaml.safe_dump(part, sort_keys=False, indent=4).encode()
+        if read(path) != text:
+            install(path, text)
 
 
 def install(path, body):
     """Write beside, then rename over: Envoy sees the move, never half a file."""
-    with open(path + ".tmp", "wb") as f:
+    temporary = path + ".tmp"
+    with open(temporary, "wb") as f:
         f.write(body)
-    os.replace(path + ".tmp", path)
+    os.replace(temporary, path)
 
 
-def _read(path):
+def read(path):
+    """The file's bytes, or None if it doesn't exist yet."""
     try:
         with open(path, "rb") as f:
             return f.read()
@@ -90,19 +107,9 @@ def _read(path):
         return None
 
 
-if __name__ == "__main__":
-    os.makedirs(EDS_DIR, exist_ok=True)
-    if "--once" in sys.argv:
-        try:
-            refresh()
-        except Exception as e:
-            sys.exit(f"config fetch failed: {e}")
-        sys.exit(0)
+def md5(body):
+    return hashlib.md5(body, usedforsecurity=False).hexdigest()
 
-    while True:
-        time.sleep(INTERVAL_S)
-        try:
-            for name in refresh():
-                print(f"updated {name}", flush=True)
-        except Exception as e:  # retried on the next pass
-            print(f"refresh failed: {e}", flush=True)
+
+if __name__ == "__main__":
+    main()
