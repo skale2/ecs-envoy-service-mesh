@@ -111,18 +111,12 @@ export class Mesh extends Construct {
     );
 
     const userData = ec2.UserData.forLinux();
-    // Deliberately leaving ECS_IMAGE_PULL_BEHAVIOR at its default, which
-    // always checks the registry. prefer-cached would skip the check, but it
-    // matches on tag rather than digest, so a service created with a mutable
-    // tag like :latest would keep running whatever was cached on that
-    // instance. The default costs a manifest round-trip and nothing more —
-    // layers already on disk are not downloaded again.
+    // ECS_IMAGE_PULL_BEHAVIOR stays at its default, which checks the registry:
+    // prefer-cached matches on tag, so a mutable tag like :latest would go stale.
     userData.addCommands('echo ECS_ENABLE_TASK_ENI_TRUNKING=true >> /etc/ecs/ecs.config');
-    // Envoy watches every file it reads with an inotify instance of its own:
-    // four, plus one per service for its endpoints. Linux allows 128 per user
-    // on a host, and every sidecar on a host runs as the same user, 101, so
-    // three sidecars in a 40-service mesh would run out, and Envoy aborts when
-    // it can't watch a file.
+    // Envoy holds an inotify instance per file it watches, one per service's
+    // endpoints, and every sidecar runs as UID 101. Linux's default of 128 per
+    // user runs out with a few sidecars on a host, and Envoy aborts.
     userData.addCommands(
       'echo fs.inotify.max_user_instances=8192 > /etc/sysctl.d/90-envoy.conf',
       'sysctl -p /etc/sysctl.d/90-envoy.conf',
@@ -162,12 +156,8 @@ export class Mesh extends Construct {
       vpc,
       clusterName: `${props.prefix}-envoy-mesh`,
     });
-    // Every service places its tasks through this capacity provider, which
-    // is what lets the fleet grow: when a task can't be placed (on t3.xlarge
-    // the limit is 3 awsvpc tasks per instance, by ENIs), ECS managed scaling
-    // adds instances, up to the group's maxCapacity, and drains them again as
-    // tasks go away. A service pinned to launchType EC2 instead would leave
-    // its extra tasks pending on a full fleet.
+    // Services place tasks through this capacity provider, so a task that
+    // doesn't fit makes ECS add instances, up to the group's maxCapacity.
     this.capacityProvider = new ecs.AsgCapacityProvider(this, 'AsgCapacityProvider', {
       autoScalingGroup: asg,
       enableManagedTerminationProtection: false,
@@ -212,15 +202,8 @@ export class Mesh extends Construct {
       directory: props.envoySidecarDir,
     });
 
-    // Pull the images every task needs while the instance is booting, rather
-    // than when somebody is waiting for a service. The sidecar and the
-    // CloudWatch agent are identical for every service in the mesh, so this
-    // is the same few hundred MB that each new task would otherwise fetch.
-    //
-    // UserData renders at synth time, so adding to it here is fine even
-    // though the launch template above already references it. Failures are
-    // swallowed: a cold cache costs latency, a failed boot costs a whole
-    // instance.
+    // Pull the images every task needs while the instance boots, not while
+    // someone waits for a service. A failed pull only costs latency later.
     const registry = `${cdk.Stack.of(this).account}.dkr.ecr.${cdk.Stack.of(this).region}.amazonaws.com`;
     userData.addCommands(
       'for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done',
@@ -274,13 +257,9 @@ export class Mesh extends Construct {
       description: 'AWS Cloud Map namespace ID',
     });
 
-    // One wildcard DNS record for the whole mesh. A per-service record would
-    // make CloudFormation wait for a Route 53 change to go INSYNC before
-    // calling the service created, which is pure latency given the answer is
-    // the same NLB every time.
-    // Envoy routes on the Host header, so a name that resolves here but has
-    // no service behind it gets a 404 from the edge proxy rather than
-    // NXDOMAIN. That is the better failure for a caller to see.
+    // One wildcard record for the whole mesh, so creating a service never
+    // waits on a Route 53 change. A name with no service behind it gets a 404
+    // from the edge proxy.
     new route53.ARecord(this, 'WildcardDnsRecord', {
       zone: controlPlane.hostedZone,
       recordName: '*',
@@ -288,11 +267,8 @@ export class Mesh extends Construct {
     });
 
     // -------------------------------------------------------
-    // What a service needs from the mesh, published so that API-created
-    // services in their own stacks can read it.
-    //
-    // The parameters are generated from the ref itself, so the two are the
-    // same list by construction.
+    // What a service needs from the mesh, published in SSM for the services
+    // the API creates in stacks of their own.
     // -------------------------------------------------------
     this.ref = {
       clusterName: this.cluster.clusterName,

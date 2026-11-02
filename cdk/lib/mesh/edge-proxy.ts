@@ -127,15 +127,9 @@ export class MeshEdgeProxy extends Construct {
     });
     this.ecsService.associateCloudMapService({ service: cmService });
 
-    // Network Load Balancer -- the mesh's entry point for callers that are in
-    // the VPC but not in the mesh (no sidecar, no iptables).
-    //
-    // Internal, so the alias records in the private hosted zone resolve to
-    // private addresses that such a caller can actually reach. It also means
-    // every client is VPC-local, which is why no security group rule here
-    // opens anything: the task security group's intra-VPC rule already
-    // admits both the NLB's traffic and its health checks. Nothing about the
-    // mesh is reachable from the internet.
+    // The way in for callers in the VPC but not in the mesh. Internal, so
+    // nothing about the mesh is reachable from the internet, and the task
+    // security group's intra-VPC rule already admits it.
     this.nlb = new elbv2.NetworkLoadBalancer(this, 'Nlb', {
       vpc: props.vpc,
       internetFacing: false,

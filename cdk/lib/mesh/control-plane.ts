@@ -43,25 +43,21 @@ export class MeshControlPlane extends Construct {
 
     const { vpc } = props;
 
-    // An HTTP namespace, which is API-only: it creates no DNS records. Mesh
-    // DNS belongs to the Route 53 zone below, and a Cloud Map DNS namespace of
-    // the same name would compete with it. Cloud Map's job here is only to
-    // hold task IPs for the transformer to read.
+    // API-only (HTTP), so it creates no DNS records to compete with the zone
+    // below: Cloud Map only holds task IPs for the transformer to read.
     this.namespace = new servicediscovery.HttpNamespace(this, 'Namespace', {
       name: props.meshDomain,
     });
 
-    // The private zone service names resolve in, from anywhere in the VPC. The
-    // mesh puts one wildcard record in it, pointing at the edge proxy's NLB;
-    // see Mesh.
+    // Service names resolve here from anywhere in the VPC, through one
+    // wildcard record pointing at the edge proxy's NLB (see Mesh).
     this.hostedZone = new route53.PrivateHostedZone(this, 'HostedZone', {
       zoneName: props.meshDomain,
       vpc,
     });
 
-    // The bucket Envoy's config lives in. Proxies poll it with conditional
-    // GETs (If-None-Match on the object's ETag), so an unchanged file costs a
-    // 304 and no download. See envoy-sidecar/refresh.py.
+    // Envoy's config. Proxies poll it with conditional GETs, so an unchanged
+    // file costs a 304 and no download (see envoy-sidecar/refresh.py).
     const xdsAccessLogBucket = new s3.Bucket(this, 'XdsAccessLogBucket', {
       encryption: s3.BucketEncryption.S3_MANAGED,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
@@ -81,46 +77,23 @@ export class MeshControlPlane extends Construct {
       autoDeleteObjects: true,
     });
 
-    // Service registry.
-    //
-    // The list of services the mesh is supposed to have: name, port, and how
-    // callers reach it. It is not in the xDS bucket: that holds generated
-    // Envoy config, which has to be files because Envoy reads files, while
-    // the registry is mutable metadata that the API writes and the
-    // transformer reads, which is a table's job.
-    //
-    // On-demand billing, because the whole point of the API entrypoint is
-    // that a room full of people can create services at once and nobody has
-    // to have provisioned capacity for it beforehand.
+    // The services the mesh should have: name, port, and how callers reach
+    // them. On demand, so a room full of people can create services at once.
     this.registryTable = new dynamodb.Table(this, 'ServiceRegistry', {
       tableName: `${props.prefix}-mesh-service-registry`,
       partitionKey: { name: 'name', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
-      // Streams are what make a create visible to Envoy in ~2s instead of
-      // ~12s: the write itself wakes the transformer up rather than the
-      // transformer finding out on its next poll.
+      // A write wakes the transformer straight away, through the stream.
       stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
     });
 
-    // Shared custom-resource provider for registry rows.
-    //
-    // A registry row is a CloudFormation resource, created by whichever stack
-    // owns the service. That ties the row to the stack's fate: a rollback
-    // removes it, DeleteStack removes it, and nothing has to reconcile the
-    // two by hand.
-    //
-    // CloudFormation has no native resource type for a DynamoDB item, so a
-    // custom resource is the only way to write one, and every custom resource
-    // needs a provider behind it. This AwsCustomResource is CDK's generic SDK
-    // caller; declaring one here materializes that provider — a singleton
-    // shared by every AwsCustomResource in the stack — and attaches the table
-    // permissions to its role. Per-service stacks, which carry no assets of
-    // their own and so cannot define a provider, reference this one by ARN.
-    //
-    // The call itself is a DescribeTable: harmless, and it keeps this
-    // resource honest about being nothing more than the provider's home.
+    // A registry row is a CloudFormation resource of the service's own stack,
+    // so a rollback or a DeleteStack removes it. This AwsCustomResource exists
+    // to create the custom-resource provider every stack writes rows through;
+    // per-service stacks have no assets of their own, so they use it by ARN.
+    // Its own call, a DescribeTable, does nothing.
     const registryProvider = new cr.AwsCustomResource(this, 'RegistryProvider', {
       onUpdate: {
         service: 'DynamoDB',
@@ -166,11 +139,9 @@ export class MeshControlPlane extends Construct {
     });
     this.xdsBucket.grantRead(this.envoyTaskRole);
 
-    // The control plane, such as it is: one Lambda that reads the registry
-    // and AWS Cloud Map and writes Envoy's four config files to S3. There is
-    // no xDS server, no gRPC stream, and nothing running between invocations:
-    // Envoy reads its config off a filesystem that each proxy keeps in step
-    // with the bucket.
+    // The control plane: one Lambda that reads the registry and AWS Cloud Map
+    // and writes Envoy's four config files to S3. No xDS server, no stream,
+    // and nothing running between invocations.
     const projectRoot = path.join(__dirname, '..', '..', '..');
     const transformerFn = new lambda.Function(this, 'TransformerFn', {
       runtime: lambda.Runtime.PYTHON_3_11,
@@ -185,25 +156,11 @@ export class MeshControlPlane extends Construct {
         },
       }),
       timeout: cdk.Duration.minutes(2),
-      // Lambda allocates vCPU in proportion to memory, and this function
-      // wants cores, not memory: it fans a few thousand AWS calls across a
-      // thread pool and serializes the mesh's config to YAML. 1769 MB is
-      // where a function gets a full vCPU; this is roughly 2.3.
-      //
-      // Being generous here is cheap precisely because of the concurrency
-      // limit below: only one of these ever runs, for a few seconds at a time.
+      // Memory buys vCPUs, which the Cloud Map fan-out and the YAML need; it's
+      // cheap because only one invocation ever runs, for a few seconds.
       memorySize: 4096,
-      // One at a time, because every invocation does the identical thing:
-      // read the whole registry, read all of AWS Cloud Map, write the
-      // configs that changed. Two of them running together would produce the
-      // same result twice.
-      //
-      // Serializing is also what makes a burst cheap. A mass create fires a
-      // task state change per task; with one slot, the extras are throttled,
-      // Lambda retries them, and whichever one runs next already sees every
-      // change that accumulated. A hundred events collapse into a couple of
-      // passes instead of a hundred concurrent ones racing into AWS Cloud
-      // Map's request limits.
+      // Every invocation re-derives everything, so one at a time is enough, and
+      // a burst of task events collapses into a couple of passes.
       reservedConcurrentExecutions: 1,
       environment: {
         S3_BUCKET: this.xdsBucket.bucketName,
@@ -223,14 +180,9 @@ export class MeshControlPlane extends Construct {
       resources: ['*'],
     }));
 
-    // Three triggers, all running the same single pass. See the docstring on
-    // transformer.handler for why it doesn't matter which one fired.
+    // Three triggers, all running the same pass (see transformer.handler).
 
-    // 1. Task state changes — the events that actually move endpoints.
-    //    ECS emits one whenever a task starts, stops, or is replaced, which
-    //    covers deployments, scaling and host failures alike. Reacting to
-    //    the event is both faster and cheaper than waking up on a timer to
-    //    ask whether anything happened.
+    // 1. Task state changes: deploys, scaling and host failures.
     new events.Rule(this, 'TaskStateChange', {
       eventPattern: {
         source: ['aws.ecs'],
@@ -240,8 +192,7 @@ export class MeshControlPlane extends Construct {
       targets: [new events_targets.LambdaFunction(transformerFn)],
     });
 
-    // 2. Registry writes — so a new service gets config as soon as it is
-    //    registered, rather than when its first task happens to report in.
+    // 2. Registry writes, so a new service gets config as soon as it's registered.
     transformerFn.addEventSource(new lambda_sources.DynamoEventSource(this.registryTable, {
       startingPosition: lambda.StartingPosition.LATEST,
       batchSize: 100,
@@ -249,9 +200,7 @@ export class MeshControlPlane extends Construct {
       retryAttempts: 2,
     }));
 
-    // 3. A plain schedule, as the backstop. EventBridge delivery is
-    //    best-effort, so this bounds how long a dropped event can leave the
-    //    mesh stale.
+    // 3. A one-minute schedule, as a backstop for a dropped event.
     new events.Rule(this, 'TransformerSchedule', {
       schedule: events.Schedule.rate(cdk.Duration.minutes(1)),
       targets: [new events_targets.LambdaFunction(transformerFn)],

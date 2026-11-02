@@ -53,29 +53,11 @@ export class ServiceMeshStack extends cdk.Stack {
       vpc,
       prefix,
       envoySidecarDir: path.join(projectRoot, 'envoy-sidecar'),
-      // Capacity is bounded by ENIs, not CPU. Every task runs awsvpc, so
-      // each needs its own ENI, and a t3.xlarge attaches 4 — one for the
-      // host, leaving 3 tasks. CPU and memory are nowhere near binding: 3
-      // tasks want ~1.7 of 4 vCPUs and ~2 of 16 GiB.
-      //
-      // So 3 services per instance. A fully packed instance consumes 4
-      // private IPs — its own plus one per task ENI — which is why the
-      // private subnets are /20: 8182 addresses across the two of them, so
-      // addressing is not the limit. The binding limit is the account's
-      // 1152 vCPU quota, i.e. 288 t3.xlarge, i.e. ~864 services.
-      //
-      // minCapacity is a bill, not a ceiling: 50 t3.xlarge is about $8/hour
-      // whether or not anybody creates anything. It is set high so that
-      // creating a service never waits for an instance to boot, which is
-      // otherwise 2-4 minutes on the critical path. Drop it back to 2 when
-      // not rehearsing.
-      //
-      // Past those 150 tasks, ECS managed scaling grows the fleet towards
-      // maxCapacity as tasks fail to fit, which is what a large load test or
-      // a scaled-out service waits on. 200 instances is 600 tasks.
-      //
-      // Fargate would delete this entire consideration, and is not available:
-      // the sidecar needs NET_ADMIN to install iptables rules.
+      // ENIs, not CPU, bound a host: every awsvpc task needs one, so a
+      // t3.xlarge runs 3 tasks. (Fargate isn't an option: the sidecar needs
+      // NET_ADMIN for iptables.) minCapacity keeps 50 hosts warm, about
+      // $8/hour, so creating a service never waits for a boot; drop it to 2
+      // when not rehearsing. Past that, managed scaling grows to maxCapacity.
       instanceType: new ec2.InstanceType('t3.xlarge'),
       minCapacity: 50,
       maxCapacity: 200,
