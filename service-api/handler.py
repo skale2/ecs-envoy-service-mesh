@@ -201,11 +201,9 @@ def list_services():
 def scale_service(name, body):
     """Change how many tasks a service runs, in place.
 
-    An update of the service's own stack, so CloudFormation stays the one
-    record of what a service is. The update also moves the stack onto the
-    current template, which is how a service created before a template change
-    picks it up. If the new tasks don't fit on the fleet, the cluster's
-    capacity provider adds instances for them.
+    An update of the service's own stack onto the current template, so
+    CloudFormation stays the one record of what a service is. If the new tasks
+    don't fit on the fleet, the capacity provider adds instances.
     """
     stack = _stack(f"mesh-svc-{name}")
     if not stack:
@@ -348,9 +346,8 @@ def _window(slot, lines):
     """One 30-second window from every task's result for it.
 
     Rates and counts add up; percentiles come from the tasks' histograms
-    summed, since percentiles themselves can't be combined. A result without
-    buckets is from a load test started before they were reported, which has
-    one task, so its own percentiles are the window's.
+    summed, since percentiles themselves can't be combined. A result with no
+    buckets is from a single-task test, whose own percentiles are the window's.
     """
     calls = sum(line["Count"] for line in lines)
     if all("Buckets" in line for line in lines):
@@ -435,8 +432,8 @@ def create_load(target, body):
 
 
 def _load_settings(stack):
-    """What a load test was asked for, from its stack's parameters. Tests
-    started before they ran on several tasks have no Tasks or TaskTps."""
+    """What a load test was asked for, from its stack's parameters. A stack
+    with no Tasks or TaskTps parameter runs one task at the full TPS."""
     p = {x["ParameterKey"]: x["ParameterValue"] for x in stack["Parameters"]}
     return {
         "tps": int(p["Tps"]),

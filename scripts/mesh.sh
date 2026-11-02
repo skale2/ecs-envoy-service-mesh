@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Command-line client for the mesh API. Works in bash and zsh.
 #
 #   source scripts/mesh.sh

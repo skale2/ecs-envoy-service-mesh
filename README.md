@@ -229,15 +229,18 @@ It needs only `python3` and `botocore` (installed with `awscurl`). The page poll
 │       └── mesh/
 │           ├── mesh.ts               the mesh: ECS cluster and hosts, control plane, edge proxy
 │           ├── service.ts            MeshService: a service's app, sidecar, and registry row
+│           ├── nlb-front-door.ts     the NLB in front of a service with no sidecar
 │           ├── control-plane.ts      Cloud Map, Route 53, the xDS bucket, the registry, the transformer
 │           ├── edge-proxy.ts         the edge NLB and its standalone Envoy
 │           ├── registry-entry.ts     a registry row as a CloudFormation resource
 │           └── ref.ts                what a service needs from the mesh, shared through SSM
 ├── xds-transformer/                  the control plane (Python Lambda)
-│   ├── transformer.py                reads the registry and Cloud Map, writes the four files to S3
-│   └── envoy_config.py               the files' content, as Envoy v3 API dicts
+│   ├── transformer.py                the Lambda: derives the mesh's four files, endpoints first
+│   ├── envoy_config.py               the files' content, as Envoy v3 API dicts
+│   └── aws_io.py                     its reads and writes: the registry, Cloud Map and S3
 ├── envoy-sidecar/                    one image for the sidecar and the edge proxy
-│   ├── entrypoint.sh                 iptables, first fetch, bootstrap, Envoy
+│   ├── entrypoint.sh                 iptables, then the bootstrap, then Envoy
+│   ├── admin.yaml                    the loopback admin interface and its read-only view
 │   ├── refresh.py                    keeps the files in step with S3
 │   └── Dockerfile
 ├── service-api/                      REST entrypoint (Python Lambda)
