@@ -1,0 +1,85 @@
+"""The transformer's reads and writes: the registry, AWS Cloud Map and S3."""
+
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
+
+import boto3
+import yaml
+
+dynamodb = boto3.client("dynamodb")
+cloudmap = boto3.client("servicediscovery")
+s3 = boto3.client("s3")
+
+# The port the CDK app gives a service when none is set (DEFAULT_APP_PORT).
+DEFAULT_APP_PORT = 8080
+# Cloud Map calls are independent and network-bound, so they run side by side:
+# a few hundred services in one invocation, instead of minutes of round trips.
+POOL_SIZE = 32
+
+
+def read_registry(table):
+    """{service: {"port": int, "address": its NLB's DNS name or None}}."""
+    services = {}
+    for item in paginate(dynamodb, "scan", "Items", TableName=table):
+        services[item["name"]["S"]] = {
+            "port": int(item["port"]["N"]),
+            "address": item.get("address", {}).get("S"),
+        }
+    return services
+
+
+def discover_endpoints(namespace_id, names):
+    """{service: [{"ip", "port", "az"}, ...]}: the tasks ECS registers in Cloud Map."""
+    ids = {}
+    namespace = [{"Name": "NAMESPACE_ID", "Values": [namespace_id]}]
+    for service in paginate(cloudmap, "list_services", "Services", Filters=namespace):
+        ids[service["Name"]] = service["Id"]
+
+    def tasks_of(name):
+        tasks = []
+        if name not in ids:  # registered, but ECS hasn't created it in Cloud Map yet
+            return tasks
+        instances = paginate(cloudmap, "list_instances", "Instances", ServiceId=ids[name])
+        for instance in instances:
+            attributes = instance.get("Attributes", {})
+            if attributes.get("AWS_INSTANCE_IPV4"):
+                tasks.append({
+                    "ip": attributes["AWS_INSTANCE_IPV4"],
+                    "port": int(attributes.get("AWS_INSTANCE_PORT", DEFAULT_APP_PORT)),
+                    "az": attributes.get("AVAILABILITY_ZONE", "unknown"),
+                })
+        return tasks
+
+    with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
+        return dict(zip(names, pool.map(tasks_of, names)))
+
+
+def upload_if_changed(bucket, key, content):
+    """Write content to S3 as YAML, unless S3 already holds these exact bytes.
+
+    An unchanged file keeps its ETag, so every sidecar keeps getting 304s.
+    Returns whether it wrote.
+    """
+    body = yaml.safe_dump(content, sort_keys=False, indent=4).encode()
+    if current_etag(bucket, key) == md5(body):
+        return False
+    s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/x-yaml")
+    return True
+
+
+def current_etag(bucket, key):
+    """The object's ETag, which for a single-part upload is the MD5 of its bytes."""
+    try:
+        return s3.head_object(Bucket=bucket, Key=key)["ETag"].strip('"')
+    except s3.exceptions.ClientError:
+        return None  # not written yet
+
+
+def md5(body):
+    return hashlib.md5(body, usedforsecurity=False).hexdigest()
+
+
+def paginate(client, operation, key, **kwargs):
+    """Every item of a paginated AWS response."""
+    for page in client.get_paginator(operation).paginate(**kwargs):
+        yield from page.get(key, [])
