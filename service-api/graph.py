@@ -11,9 +11,15 @@ The dashboard turns two successive polls into rates. It diffs per task, not
 per service: a counter lives in one Envoy process and restarts from zero with
 its task, so during a deploy a per-service sum would go backwards.
 
-A service fronted by an NLB has no Envoy to read. Its app counts its own
-calls in the same shape and serves them at /stats on its port, so those tasks
-are read there instead, and their nodes are marked "nlb".
+A service fronted by a load balancer has no Envoy to read. Its app counts its
+own calls in the same shape and serves them at /stats on its port, so those
+tasks are read there instead, and their nodes are marked "nlb" or "alb".
+
+Each edge also carries how often the answer came back from the caller's own
+zone. For a service with no sidecar that count is the app's, which compares
+every answer's X-Zone header with its own zone. For a mesh service it is
+Envoy's own zone-routing counters for that upstream, which cost nothing extra
+to read.
 
 It runs in the VPC because that is the only place the admin endpoints can be
 reached from.
@@ -32,13 +38,33 @@ import boto3
 NAMESPACE_ID = os.environ["NAMESPACE_ID"]
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
 ADMIN_PORT = 9901
-STAT = re.compile(r"^cluster\.([^.]+)\.upstream_rq_(total|4xx|5xx|time)$")
+STAT = re.compile(r"^cluster\.([^.]+)\."
+                  r"(upstream_rq_(?:total|4xx|5xx|time)"
+                  r"|lb_zone_routing_(?:all_directly|sampled|cross_zone))$")
 STATS_URL = "http://{}:%d/stats?usedonly&format=json&filter=%s" % (
     ADMIN_PORT, urllib.parse.quote(STAT.pattern))
+
+# Envoy's zone-routing counters per upstream: it either sent the request to a
+# host in its own zone, or it had to look further.
+_COUNTER = {
+    "upstream_rq_total": "requests",
+    "upstream_rq_4xx": "errors",
+    "upstream_rq_5xx": "errors",
+    "lb_zone_routing_all_directly": "sameZone",
+    "lb_zone_routing_sampled": "offZone",
+    "lb_zone_routing_cross_zone": "offZone",
+}
 
 sd = boto3.client("servicediscovery")
 ddb = boto3.client("dynamodb")
 pool = ThreadPoolExecutor(max_workers=64)
+
+
+def _add_same_zone_pct(edge):
+    """What share of this edge's routing decisions stayed in the caller's zone."""
+    zoned = edge["sameZone"] + edge["offZone"]
+    if zoned:
+        edge["sameZonePct"] = round(edge["sameZone"] * 100 / zoned, 1)
 
 
 def _paginate(operation, key, **kwargs):
@@ -68,11 +94,14 @@ def _stats(ip):
     except (OSError, ValueError):
         return {}  # starting or stopping; it will be read on the next poll
 
-    by_target = defaultdict(lambda: {"requests": 0, "errors": 0, "p50Ms": None, "p99Ms": None})
+    by_target = defaultdict(lambda: {"requests": 0, "errors": 0, "p50Ms": None, "p99Ms": None,
+                                     "sameZone": 0, "offZone": 0})
     for stat in stats:
         if "histograms" not in stat:
             target, kind = STAT.match(stat["name"]).groups()
-            by_target[target]["requests" if kind == "total" else "errors"] += stat["value"]
+            # upstream_rq_time matches too, and arrives as a histogram below.
+            if kind in _COUNTER:
+                by_target[target][_COUNTER[kind]] += stat["value"]
             continue
         quantiles = stat["histograms"]["supported_quantiles"]
         p50, p99 = quantiles.index(50), quantiles.index(99)
@@ -80,11 +109,13 @@ def _stats(ip):
             target = STAT.match(histogram["name"])[1]
             by_target[target]["p50Ms"] = histogram["values"][p50]["interval"]
             by_target[target]["p99Ms"] = histogram["values"][p99]["interval"]
+    for edge in by_target.values():
+        _add_same_zone_pct(edge)
     return by_target
 
 
 def _app_stats(ip, port):
-    """{target: {requests, errors, p50Ms, p99Ms}} from an app with no sidecar."""
+    """The same shape from an app with no sidecar, which counts its own calls."""
     try:
         with urllib.request.urlopen(f"http://{ip}:{port}/stats", timeout=2) as r:  # nosec B310 - fixed http URL to a task IP
             return json.load(r)
@@ -93,30 +124,32 @@ def _app_stats(ip, port):
 
 
 def _without_sidecar():
-    """{service: app port} for every service fronted by an NLB."""
+    """{service: (app port, proxy)} for every service behind a load balancer."""
     return {
-        item["name"]["S"]: int(item["port"]["N"])
+        item["name"]["S"]: (int(item["port"]["N"]), item["proxy"]["S"])
         for page in ddb.get_paginator("scan").paginate(TableName=REGISTRY_TABLE)
         for item in page["Items"]
-        if item.get("proxy", {}).get("S") == "nlb"
+        if item.get("proxy", {}).get("S") in ("nlb", "alb")
     }
 
 
-def _kind(name, nlbs):
+def _kind(name, balanced):
     if name == "edge-proxy":
         return "edge"
-    if name in nlbs:
-        return "nlb"
+    if name in balanced:
+        return balanced[name][1]
     return "load" if name.endswith("-load") else "service"
 
 
 def handler(event, context):
-    tasks, nlbs = _tasks(), _without_sidecar()
+    tasks, balanced = _tasks(), _without_sidecar()
     tasks_per_service = Counter(service for service, _ in tasks)
 
     def read(task):
         service, ip = task
-        return _app_stats(ip, nlbs[service]) if service in nlbs else _stats(ip)
+        if service in balanced:
+            return _app_stats(ip, balanced[service][0])
+        return _stats(ip)
 
     counters = [
         {"source": source, "task": ip, "target": target, **values}
@@ -132,7 +165,7 @@ def handler(event, context):
         "headers": {"Content-Type": "application/json"},
         "body": json.dumps({
             "at": int(time.time() * 1000),
-            "nodes": [{"id": name, "kind": _kind(name, nlbs), "tasks": n}
+            "nodes": [{"id": name, "kind": _kind(name, balanced), "tasks": n}
                       for name, n in sorted(tasks_per_service.items())],
             "counters": counters,
         }),

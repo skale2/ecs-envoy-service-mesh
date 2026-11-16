@@ -16,9 +16,11 @@ Lambda never runs CDK.
   GET    /load/{target}             settings, status, and the latest results
   DELETE /load/{target}
 
-`image` is "demo" (the sample app, the default) or an image URI. `proxy` is
-"envoy" (the default: an Envoy sidecar in every task) or "nlb" (no sidecar,
-and an NLB of the service's own in front), for comparing the two. A load
+`image` is "demo" (the sample app, the default), "perf" (Fortio, which honours
+a load test's delay and response size), or an image URI. `proxy` is
+"envoy" (the default: an Envoy sidecar in every task), or "nlb" or "alb" (no
+sidecar, and a load balancer of the service's own in front), for comparing
+the mesh against the conventional setups. A load
 test runs as the service <target>-load, on as many tasks as its TPS needs,
 until it is deleted. Its delayMs and responseBytes are applied by whichever
 service ends the request's path, in the sample app.
@@ -39,9 +41,14 @@ import boto3
 
 SERVICE_TEMPLATE_URL = os.environ["SERVICE_TEMPLATE_URL"]
 NLB_SERVICE_TEMPLATE_URL = os.environ["NLB_SERVICE_TEMPLATE_URL"]
+ALB_SERVICE_TEMPLATE_URL = os.environ["ALB_SERVICE_TEMPLATE_URL"]
 LOAD_TEMPLATE_URL = os.environ["LOAD_TEMPLATE_URL"]
 DEMO_IMAGE = os.environ["DEMO_IMAGE"]
 LOAD_IMAGE = os.environ["LOAD_IMAGE"]
+# The images a caller can ask for by name, so a service can be created without
+# knowing a URI. "perf" is Fortio, which honours the delay and response size a
+# load test asks for, and so serves as a load-test target of its own.
+NAMED_IMAGES = {"demo": DEMO_IMAGE, "perf": LOAD_IMAGE}
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
 CLUSTER = os.environ["CLUSTER"]
 MESH_DOMAIN = os.environ["MESH_DOMAIN"]
@@ -130,11 +137,19 @@ def _service(item, counts):
 
 
 def _proxy(item):
-    return item.get("proxy", {}).get("S", "envoy")
+    proxy = item.get("proxy", {}).get("S", "envoy")
+    return proxy if proxy in PROXIES else "envoy"
+
+
+PROXIES = {
+    "envoy": SERVICE_TEMPLATE_URL,
+    "nlb": NLB_SERVICE_TEMPLATE_URL,
+    "alb": ALB_SERVICE_TEMPLATE_URL,
+}
 
 
 def _template(proxy):
-    return NLB_SERVICE_TEMPLATE_URL if proxy == "nlb" else SERVICE_TEMPLATE_URL
+    return PROXIES[proxy]
 
 
 def _task_counts(names):
@@ -159,12 +174,12 @@ def create_service(name, body):
         raise BadRequest("names ending in -load are reserved for load tests")
     image = body.get("image") or "demo"
     proxy = body.get("proxy") or "envoy"
-    if proxy not in ("envoy", "nlb"):
-        raise BadRequest('proxy must be "envoy" or "nlb"')
+    if proxy not in PROXIES:
+        raise BadRequest(f"proxy must be one of {', '.join(PROXIES)}")
     created = _create_stack(
         f"mesh-svc-{name}", _template(proxy),
         ServiceName=name,
-        ImageUri=DEMO_IMAGE if image == "demo" else image,
+        ImageUri=NAMED_IMAGES.get(image, image),
         AppPort=_int(body, "port", DEFAULT_PORT, 1, 65535),
         DesiredCount=_int(body, "tasks", 1, 1, MAX_TASKS),
     )

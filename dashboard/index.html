@@ -7,7 +7,7 @@
     :root {
       --bg: #141414; --panel: rgba(29, 29, 29, 0.88); --line: #2c2c2c;
       --text: #ECEAE6; --muted: #A6A29A;
-      --service: #4D9FFF; --nlb: #B052FF; --load: #FF6200; --edge: #8F8B86;
+      --service: #4D9FFF; --nlb: #B052FF; --alb: #6EE750; --load: #FF6200; --edge: #8F8B86;
       --fast: #6EE750; --slow: #F3C300; --slower: #FF4D8B;
     }
     body {
@@ -60,6 +60,7 @@
     <div class="legend">
       <span class="dot" style="background:var(--service)"></span>mesh service
       <span class="dot" style="background:var(--nlb)"></span>NLB service
+      <span class="dot" style="background:var(--alb)"></span>ALB service
       <span class="dot" style="background:var(--load)"></span>load generator
       <span class="dot" style="background:var(--edge)"></span>edge proxy
       &nbsp;·&nbsp; edge p99:
@@ -80,8 +81,8 @@
     const FADE_MS = 1500;         // how long a departing service takes to fade
 
     const css = name => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();
-    const C = Object.fromEntries(['text', 'muted', 'service', 'nlb', 'load', 'edge', 'fast', 'slow', 'slower'].map(k => [k, css(k)]));
-    const KIND_COLOR = { service: C.service, nlb: C.nlb, load: C.load, edge: C.edge };
+    const C = Object.fromEntries(['text', 'muted', 'service', 'nlb', 'alb', 'load', 'edge', 'fast', 'slow', 'slower'].map(k => [k, css(k)]));
+    const KIND_COLOR = { service: C.service, nlb: C.nlb, alb: C.alb, load: C.load, edge: C.edge };
     const $ = id => document.getElementById(id);
 
     const latencyColor = ms => ms == null ? C.muted : ms < 25 ? C.fast : ms < 100 ? C.slow : C.slower;
@@ -122,14 +123,23 @@
         if (requests <= 0) continue;
         const key = `${c.source} ${c.target}`;
         const edge = edges.get(key) ?? { source: c.source, target: c.target, parts: [] };
-        edge.parts.push({ requests, errors: restarted ? c.errors : c.errors - prev.errors, p50Ms: c.p50Ms, p99Ms: c.p99Ms });
+        edge.parts.push({
+          requests, errors: restarted ? c.errors : c.errors - prev.errors,
+          p50Ms: c.p50Ms, p99Ms: c.p99Ms,
+          // Zone counts are totals too, so they diff the same way.
+          sameZone: restarted ? c.sameZone : c.sameZone - prev.sameZone,
+          offZone: restarted ? c.offZone : c.offZone - prev.offZone,
+        });
         edges.set(key, edge);
       }
       return [...edges.values()].map(({ source, target, parts }) => {
         const requests = parts.reduce((sum, p) => sum + p.requests, 0);
         const errors = parts.reduce((sum, p) => sum + p.errors, 0);
+        const sum = key => parts.reduce((total, p) => total + (p[key] ?? 0), 0);
+        const zoned = sum('sameZone') + sum('offZone');
         return { source, target, requests, tps: requests / seconds, errorRate: errors / requests,
-                 p50Ms: weighted(parts, 'p50Ms'), p99Ms: weighted(parts, 'p99Ms') };
+                 p50Ms: weighted(parts, 'p50Ms'), p99Ms: weighted(parts, 'p99Ms'),
+                 sameZonePct: zoned ? sum('sameZone') * 100 / zoned : null };
       });
     }
 
@@ -349,7 +359,15 @@
         ${fmtTps(l.tps)} TPS · ${fmtPct(l.errorRate)} errors<br>
         p50 ${fmtMs(l.p50Ms)} · p99 ${fmtMs(l.p99Ms)}` + (step ? `<br>
         ${muted(`of the p50, ${esc(step.down.via)}: ${fmtMs(step.down.ms)}`)}<br>
-        <b>this hop: ~${fmtStep(step.ms)}</b> ${muted(nodes.get(end(l.target))?.kind === 'nlb' ? 'network + NLB' : 'network + Envoy')}` : '');
+        <b>this hop: ~${fmtStep(step.ms)}</b> ${muted(hopVia(l))}` : '')
+        + (l.sameZonePct == null ? '' : `<br>${muted(`${fmtPct(l.sameZonePct / 100)} of calls stayed in the caller's zone`)}`);
+    }
+
+    // What the hop's time is spent on, which is the comparison the demo makes.
+    const HOP_VIA = { nlb: 'network + NLB', alb: 'network + ALB' };
+
+    function hopVia(l) {
+      return HOP_VIA[nodes.get(end(l.target))?.kind] ?? 'network + Envoy';
     }
 
     const graph = ForceGraph()($('graph'))
@@ -471,7 +489,7 @@
       if (history.length > HISTORY) history.shift();
 
       $('tps').textContent = fmtTps(total.tps);
-      $('services').textContent = [...nodes.values()].filter(n => ['service', 'nlb'].includes(n.kind) && !n.leftAt).length;
+      $('services').textContent = [...nodes.values()].filter(n => ['service', 'nlb', 'alb'].includes(n.kind) && !n.leftAt).length;
       $('errors').textContent = fmtPct(total.errorRate);
       $('errors').style.color = total.errorRate > 0.01 ? C.slower : '';
       $('p99').textContent = edges.length ? fmtMs(worst) : '–';
@@ -505,7 +523,7 @@
 
       let html = `
         <h2>${esc(n.id)}</h2>
-        <div class="sub">${{ load: 'load generator', edge: 'edge proxy', nlb: 'NLB service' }[n.kind] ?? 'mesh service'}
+        <div class="sub">${{ load: 'load generator', edge: 'edge proxy', nlb: 'NLB service', alb: 'ALB service' }[n.kind] ?? 'mesh service'}
           · ${n.tasks} task${n.tasks === 1 ? '' : 's'}</div>
         <h3>Inbound</h3>${table([...(inbound.length ? [row('all callers', n.inbound)] : []),
                                   ...inbound.map(l => row(end(l.source), l))])}

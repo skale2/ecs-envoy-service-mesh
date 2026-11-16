@@ -10,7 +10,7 @@
 # entirely, or set MESH_STACK if the stack has another name. Every command
 # exports AWS_REGION=us-west-2 (or MESH_REGION, if set).
 
-_MESH_USAGE='mesh create <name> [demo|<image-uri>] [--tasks N] [--port N] [--nlb] [--no-wait]
+_MESH_USAGE='mesh create <name> [demo|perf|<image-uri>] [--tasks N] [--port N] [--nlb|--alb] [--no-wait]
 mesh scale  <name> <tasks> [--no-wait]
 mesh list
 mesh get    <name>
@@ -24,8 +24,10 @@ mesh load watch  <target>
 mesh load delete <target>
 
   demo     the sample app (default)
+  perf     Fortio, which honours the --delay and --resp a load test asks for
   --tasks  up to 200; the fleet adds instances when tasks do not fit
   --nlb    no Envoy sidecar: the service gets an NLB of its own, to compare against
+  --alb    the same, with an ALB, which balances per request as the mesh does
   <tps>    up to 1,000,000; split across as many load tasks as it takes
   --path   a route like /call/b/c loads a chain: target -> b -> c'
 
@@ -140,7 +142,7 @@ mesh() {
 
   case "$cmd" in
     create)
-      local name="${1:?usage: mesh create <name> [demo|<image-uri>] [--tasks N] [--port N] [--nlb] [--no-wait]}"
+      local name="${1:?usage: mesh create <name> [demo|perf|<image-uri>] [--tasks N] [--port N] [--nlb|--alb] [--no-wait]}"
       local image="" tasks="" port="" proxy="" wait=1
       shift
       while [ $# -gt 0 ]; do
@@ -148,6 +150,7 @@ mesh() {
           --tasks) tasks="$2"; shift 2 ;;
           --port) port="$2"; shift 2 ;;
           --nlb) proxy=nlb; shift ;;
+          --alb) proxy=alb; shift ;;
           --no-wait) wait=0; shift ;;
           -*) echo "mesh create: unknown option $1" >&2; return 2 ;;
           *) image="$1"; shift ;;
