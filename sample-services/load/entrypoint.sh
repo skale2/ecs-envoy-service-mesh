@@ -14,6 +14,12 @@ fortio server -http-port "${APP_PORT:-8080}" -ui-path= \
   -grpc-port disabled -redirect-port disabled -tcp-port disabled -udp-port disabled \
   >/dev/null 2>&1 &
 
+# With no target to hold traffic against, this is just the echo service above:
+# it answers requests, honours the delay and size they ask for, and waits.
+if [ -z "${LOAD_TARGET:-}" ]; then
+  wait
+fi
+
 url="http://${LOAD_TARGET}.${MESH_DOMAIN}:${TARGET_PORT}${LOAD_PATH}?delay=${DELAY_MS}ms&size=${RESPONSE_BYTES}"
 
 # Each connection carries one request at a time, so holding TPS needs
