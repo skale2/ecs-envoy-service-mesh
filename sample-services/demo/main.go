@@ -15,8 +15,13 @@
 // The program has no idea a mesh exists. It calls b.demo.mesh like any
 // hostname; iptables in the task sends the connection to the local Envoy
 // sidecar, and Envoy routes it to one of b's tasks. Run without a sidecar,
-// behind an NLB, the same call goes to b's NLB instead, and /stats is the
-// only record of it: what Envoy would otherwise count for free.
+// behind a load balancer, the same call goes to that balancer instead, and
+// /stats is the only record of it: what Envoy would otherwise count for free.
+//
+// Every answer carries the answering task's zone in X-Zone, and a caller
+// counts how many of its answers came back from its own zone. That is the one
+// number measured the same way whichever proxy is in the path, so the three
+// can be compared directly.
 package main
 
 import (
@@ -25,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,7 +45,27 @@ var (
 	service    = cmp.Or(os.Getenv("SERVICE_NAME"), "unknown")
 	meshDomain = cmp.Or(os.Getenv("MESH_DOMAIN"), "demo.mesh")
 	targetPort = cmp.Or(os.Getenv("DEFAULT_TARGET_PORT"), "8080")
+	zone       = taskZone()
 )
+
+// The zone this task runs in, from the ECS task metadata endpoint. Empty off
+// ECS, which only means the zone columns stay empty.
+func taskZone() string {
+	base := os.Getenv("ECS_CONTAINER_METADATA_URI_V4")
+	if base == "" {
+		return ""
+	}
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Get(base + "/task")
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var meta struct{ AvailabilityZone string }
+	if json.NewDecoder(resp.Body).Decode(&meta) != nil {
+		return ""
+	}
+	return meta.AvailabilityZone
+}
 
 const maxDelay = 10 * time.Second
 
@@ -65,15 +91,17 @@ var client = &http.Client{
 // Calls to one service: running totals, and the latest latencies, kept in a
 // ring so a percentile reflects recent traffic rather than all of it.
 type calls struct {
-	mu               sync.Mutex
-	requests, errors uint64
-	recentMs         [2048]float64
-	n                int
+	mu                sync.Mutex
+	requests, errors  uint64
+	sameZone, offZone uint64
+	recentMs          [2048]float64
+	n                 int
 }
 
 var outbound sync.Map // target name -> *calls
 
-func record(target string, took time.Duration, failed bool) {
+// servedBy is the answering task's zone, empty when it didn't report one.
+func record(target string, took time.Duration, failed bool, servedBy string) {
 	c, _ := outbound.LoadOrStore(target, &calls{})
 	stats := c.(*calls)
 	stats.mu.Lock()
@@ -81,6 +109,13 @@ func record(target string, took time.Duration, failed bool) {
 	stats.requests++
 	if failed {
 		stats.errors++
+	}
+	if servedBy != "" && zone != "" {
+		if servedBy == zone {
+			stats.sameZone++
+		} else {
+			stats.offZone++
+		}
 	}
 	stats.recentMs[stats.n%len(stats.recentMs)] = float64(took.Microseconds()) / 1000
 	stats.n++
@@ -95,10 +130,19 @@ func serveStats(w http.ResponseWriter, r *http.Request) {
 		stats.mu.Lock()
 		recent := slices.Clone(stats.recentMs[:min(stats.n, len(stats.recentMs))])
 		requests, errors := stats.requests, stats.errors
+		sameZone, offZone := stats.sameZone, stats.offZone
 		stats.mu.Unlock()
 		slices.Sort(recent)
 		at := func(p float64) float64 { return recent[int(p*float64(len(recent)-1))] }
-		out[target.(string)] = map[string]any{"requests": requests, "errors": errors, "p50Ms": at(0.50), "p99Ms": at(0.99)}
+		edge := map[string]any{
+			"requests": requests, "errors": errors,
+			"p50Ms": at(0.50), "p99Ms": at(0.99),
+			"sameZone": sameZone, "offZone": offZone,
+		}
+		if zoned := sameZone + offZone; zoned > 0 {
+			edge["sameZonePct"] = math.Round(float64(sameZone)*1000/float64(zoned)) / 10
+		}
+		out[target.(string)] = edge
 		return true
 	})
 	data, _ := json.Marshal(out)
@@ -153,15 +197,17 @@ func forward(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	resp, err := client.Get(downstream.String())
 	if err != nil {
-		record(target, time.Since(start), true)
+		record(target, time.Since(start), true, "")
 		reply(w, http.StatusBadGateway, body{Service: service, Error: fmt.Sprintf("calling %s: %v", target, err)})
 		return
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
-	record(target, time.Since(start), err != nil || resp.StatusCode >= 400)
-	if err != nil || resp.StatusCode >= 400 {
-		reply(w, http.StatusBadGateway, body{Service: service, Error: fmt.Sprintf("%s returned %d", target, resp.StatusCode)})
+	failed := err != nil || resp.StatusCode >= 400
+	record(target, time.Since(start), failed, resp.Header.Get("X-Zone"))
+	if failed {
+		reply(w, http.StatusBadGateway, body{Service: service,
+			Error: fmt.Sprintf("%s returned %d", target, resp.StatusCode)})
 		return
 	}
 	// The downstream's JSON is embedded as-is, not parsed and rebuilt.
@@ -172,6 +218,11 @@ func reply(w http.ResponseWriter, code int, b body) {
 	data, err := json.Marshal(b)
 	if err != nil {
 		code, data = http.StatusBadGateway, []byte(`{"error":"downstream returned invalid JSON"}`)
+	}
+	// The caller compares this with its own zone, so it can tell how often the
+	// proxy in the path kept the call in one zone.
+	if zone != "" {
+		w.Header().Set("X-Zone", zone)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
