@@ -24,16 +24,17 @@ ROUTER = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"
 # cds.yaml: the clusters
 # ---------------------------------------------------------------------------
 
-def build_clusters_config(services, nlbs):
+def build_clusters_config(services, balanced):
     """One cluster per service, plus a passthrough for everything outside the mesh.
 
-    A service in `nlbs`, {name: (NLB DNS name, port)}, is reached through its NLB.
+    A service in `balanced`, {name: (DNS name, port)}, has no sidecar and is
+    reached through the load balancer in front of it.
     """
     clusters = []
     for name in services:
-        if name in nlbs:
-            address, port = nlbs[name]
-            clusters.append(build_nlb_cluster(name, address, port))
+        if name in balanced:
+            address, port = balanced[name]
+            clusters.append(build_balancer_cluster(name, address, port))
         else:
             clusters.append(build_cluster(name))
     clusters.append(build_passthrough_cluster())
@@ -57,9 +58,9 @@ def build_cluster(name):
     }
 
 
-def build_nlb_cluster(name, address, port):
-    """A service behind its own NLB. Envoy re-resolves the NLB's DNS name
-    (STRICT_DNS), and the NLB picks the task."""
+def build_balancer_cluster(name, address, port):
+    """A service behind a load balancer of its own. Envoy re-resolves the
+    balancer's DNS name (STRICT_DNS), and the balancer picks the task."""
     return {
         "@type": CLUSTER,
         "name": name,

@@ -45,13 +45,13 @@ def generate_and_upload(services):
     yet, so a new service's endpoints go up before its cluster does.
     """
     names = sorted(services)
-    nlbs = nlb_addresses(services)
-    mesh_services = [name for name in names if name not in nlbs]
+    balanced = load_balancer_addresses(services)
+    mesh_services = [name for name in names if name not in balanced]
     endpoints = aws_io.discover_endpoints(NAMESPACE_ID, mesh_services)
 
     files = [
         ("mesh/eds.yaml", build_endpoints_config(endpoints, REGION)),
-        ("mesh/cds.yaml", build_clusters_config(names, nlbs)),
+        ("mesh/cds.yaml", build_clusters_config(names, balanced)),
         ("mesh/lds.yaml", build_listeners_config()),
         ("mesh/rds.yaml", build_routes_config(names, MESH_DOMAIN)),
     ]
@@ -60,10 +60,15 @@ def generate_and_upload(services):
             logger.info("uploaded %s", key)
 
 
-def nlb_addresses(services):
-    """{name: (NLB DNS name, port)} for the services behind an NLB of their own."""
-    nlbs = {}
+def load_balancer_addresses(services):
+    """{name: (DNS name, port)} for the services behind a load balancer.
+
+    A service with no sidecar sits behind an NLB or an ALB of its own, and
+    records its address in the registry. Either way the mesh reaches it the
+    same way, by that name, so the two need no telling apart here.
+    """
+    balanced = {}
     for name, service in services.items():
         if service["address"]:
-            nlbs[name] = (service["address"], service["port"])
-    return nlbs
+            balanced[name] = (service["address"], service["port"])
+    return balanced

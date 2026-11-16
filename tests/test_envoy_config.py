@@ -7,7 +7,7 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "xds-transformer"))
 import envoy_config as cfg  # noqa: E402
 
-NLBS = {"legacy": ("internal-legacy.elb.amazonaws.com", 8080)}
+BALANCED = {"legacy": ("internal-legacy.elb.amazonaws.com", 8080)}
 TASKS = {
     "predict": [
         {"ip": "10.0.36.198", "port": 4000, "az": "us-west-2b"},
@@ -25,8 +25,8 @@ def test_a_mesh_service_reads_its_endpoints_from_its_own_file():
     assert cluster["common_lb_config"]["zone_aware_lb_config"]["min_cluster_size"] == 1
 
 
-def test_an_nlb_service_is_reached_through_its_nlb():
-    cluster = cfg.build_clusters_config(["legacy"], NLBS)["resources"][0]
+def test_a_balanced_service_is_reached_through_its_load_balancer():
+    cluster = cfg.build_clusters_config(["legacy"], BALANCED)["resources"][0]
     assert cluster["type"] == "STRICT_DNS"
     endpoint = cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]
     assert endpoint["address"]["socket_address"] == {
@@ -34,7 +34,7 @@ def test_an_nlb_service_is_reached_through_its_nlb():
 
 
 def test_passthrough_comes_last_in_clusters_and_routes():
-    clusters = cfg.build_clusters_config(["predict", "legacy"], NLBS)["resources"]
+    clusters = cfg.build_clusters_config(["predict", "legacy"], BALANCED)["resources"]
     assert [c["name"] for c in clusters] == ["predict", "legacy", "passthrough"]
     hosts = cfg.build_routes_config(["predict"], "demo.mesh")["resources"][0]["virtual_hosts"]
     assert hosts[0]["domains"] == ["predict.demo.mesh", "predict.demo.mesh:*"]
@@ -51,6 +51,6 @@ def test_endpoints_are_grouped_by_zone_with_the_region():
 
 
 def test_the_files_serialize_without_yaml_aliases():
-    clusters = cfg.build_clusters_config(["predict", "legacy"], NLBS)
+    clusters = cfg.build_clusters_config(["predict", "legacy"], BALANCED)
     text = yaml.safe_dump(clusters, sort_keys=False, indent=4)
     assert "&id" not in text and "*id" not in text
