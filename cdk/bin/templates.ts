@@ -17,6 +17,7 @@ const app = new cdk.App();
 const templates = {
   'service-template.json': new ServiceStack(app, 'MeshServiceTemplate'),
   'nlb-service-template.json': new ServiceStack(app, 'MeshNlbServiceTemplate', { proxy: 'nlb' }),
+  'alb-service-template.json': new ServiceStack(app, 'MeshAlbServiceTemplate', { proxy: 'alb' }),
   'load-template.json': new LoadStack(app, 'MeshLoadTemplate'),
 };
 const assembly = app.synth();

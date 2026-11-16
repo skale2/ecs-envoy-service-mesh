@@ -59,6 +59,7 @@ export class MeshServiceApi extends Construct {
       environment: {
         SERVICE_TEMPLATE_URL: props.xdsBucket.urlForObject('service-api/service-template.json'),
         NLB_SERVICE_TEMPLATE_URL: props.xdsBucket.urlForObject('service-api/nlb-service-template.json'),
+        ALB_SERVICE_TEMPLATE_URL: props.xdsBucket.urlForObject('service-api/alb-service-template.json'),
         LOAD_TEMPLATE_URL: props.xdsBucket.urlForObject('service-api/load-template.json'),
         DEMO_IMAGE: props.images.demo,
         LOAD_IMAGE: props.images.load,
@@ -95,7 +96,7 @@ export class MeshServiceApi extends Construct {
       'logs:PutRetentionPolicy', 'logs:TagResource', 'logs:UntagResource',
       'logs:ListTagsForResource',
     ], ['*']);
-    // ...and, for a service fronted by an NLB, the load balancer and the
+    // ...and, for a service fronted by a load balancer, that balancer and the
     // record that points the service's name at it.
     allow([
       'elasticloadbalancing:CreateLoadBalancer', 'elasticloadbalancing:DeleteLoadBalancer',

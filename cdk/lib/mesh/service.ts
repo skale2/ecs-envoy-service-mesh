@@ -11,6 +11,7 @@ import {
   ENVOY_ADMIN_PORT,
   ENVOY_LISTENER_PORT,
 } from './constants';
+import { addAlbFrontDoor } from './alb-front-door';
 import { addNlbFrontDoor } from './nlb-front-door';
 import { MeshRef } from './ref';
 import { MeshRegistryEntry } from './registry-entry';
@@ -31,10 +32,11 @@ export interface MeshServiceProps {
   /** Whether other services can call this one. A load generator can't. Default true. */
   routable?: boolean;
   /**
-   * 'envoy', the default, gives every task an Envoy sidecar. 'nlb' runs the app
-   * alone behind an NLB of its own, the conventional setup, to compare against.
+   * 'envoy', the default, gives every task an Envoy sidecar. 'nlb' and 'alb'
+   * run the app alone behind a load balancer of its own, the conventional
+   * setups, to compare against.
    */
-  proxy?: 'envoy' | 'nlb';
+  proxy?: 'envoy' | 'nlb' | 'alb';
 }
 
 /**
@@ -48,7 +50,8 @@ export class MeshService extends Construct {
     super(scope, id);
     const { mesh, serviceName: name } = props;
     const appPort = props.appPort ?? DEFAULT_APP_PORT;
-    const withSidecar = (props.proxy ?? 'envoy') === 'envoy';
+    const proxy = props.proxy ?? 'envoy';
+    const withSidecar = proxy === 'envoy';
     const logging = serviceLogs(this, mesh, name);
 
     // awsvpc gives the task one network namespace, so the sidecar's iptables
@@ -75,7 +78,11 @@ export class MeshService extends Construct {
       name,
       namespaceId: mesh.namespaceId,
     });
-    const nlb = withSidecar ? undefined : addNlbFrontDoor(this, mesh, name, appPort);
+    // Without a sidecar the service needs a load balancer in front of it, and
+    // which one is the whole point of the comparison.
+    const frontDoor =
+      proxy === 'nlb' ? addNlbFrontDoor(this, mesh, name, appPort) :
+      proxy === 'alb' ? addAlbFrontDoor(this, mesh, name, appPort) : undefined;
 
     const service = new ecs.CfnService(this, 'Service', {
       cluster: mesh.clusterName,
@@ -92,18 +99,18 @@ export class MeshService extends Construct {
         },
       },
       serviceRegistries: [{ registryArn: cloudMap.attrArn }],
-      ...(nlb && {
+      ...(frontDoor && {
         loadBalancers: [{
           containerName: 'app',
           containerPort: appPort,
-          targetGroupArn: nlb.targetGroup.ref,
+          targetGroupArn: frontDoor.targetGroup.ref,
         }],
         healthCheckGracePeriodSeconds: 30,
       }),
     });
     service.addDependency(cloudMap);
     // ECS rejects a target group that no listener uses yet.
-    if (nlb) service.addDependency(nlb.listener);
+    if (frontDoor) service.addDependency(frontDoor.listener);
 
     // The registry row is what makes the transformer write config for the
     // service, so it goes in last, once there are tasks for that config to name.
@@ -113,7 +120,7 @@ export class MeshService extends Construct {
         tableName: mesh.registryTable,
         serviceName: name,
         port: cdk.Tokenization.stringifyNumber(appPort),
-        attributes: nlb && { proxy: 'nlb', address: nlb.dnsName },
+        attributes: frontDoor && { proxy, address: frontDoor.dnsName },
       });
       entry.resource.addDependency(service);
     }

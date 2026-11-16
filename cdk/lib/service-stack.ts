@@ -3,13 +3,14 @@ import { Construct } from 'constructs';
 import { MeshService, meshRefFromSsm, DEFAULT_APP_PORT } from './mesh';
 
 export interface ServiceStackProps extends cdk.StackProps {
-  /** Envoy sidecar (the default) or an NLB in front; see MeshServiceProps. */
-  proxy?: 'envoy' | 'nlb';
+  /** Envoy sidecar (the default), or an NLB or ALB in front; see MeshServiceProps. */
+  proxy?: 'envoy' | 'nlb' | 'alb';
 }
 
 /**
- * The per-service CloudFormation template behind `POST /services`, in two
- * variants: Envoy-sidecar services, and NLB-fronted ones to compare against.
+ * The per-service CloudFormation template behind `POST /services`, in three
+ * variants: Envoy-sidecar services, and NLB- and ALB-fronted ones to compare
+ * against.
  *
  * Synthesized once at build time (`npm run synth:templates`); the
  * resulting service-template.json is what the service API's Lambda hands to
