@@ -87,7 +87,11 @@ def _tasks():
 
 
 def _stats(ip):
-    """{target: {requests, errors, p50Ms, p99Ms}} from one task's Envoy."""
+    """{target: {requests, errors, p50Ms, p99Ms, measuredBy}} from one task's Envoy.
+
+    Envoy times from itself to the upstream, so its latency leaves out the hop
+    the app makes to reach it. An app times its whole call. The two are not
+    comparable, so each edge says which measured it."""
     try:
         with urllib.request.urlopen(STATS_URL.format(ip), timeout=2) as r:  # nosec B310 - fixed http URL to a task IP
             stats = json.load(r)["stats"]
@@ -115,12 +119,22 @@ def _stats(ip):
 
 
 def _app_stats(ip, port):
-    """The same shape from an app with no sidecar, which counts its own calls."""
+    """The same shape from an app with no sidecar, which counts its own calls.
+
+    This covers the whole call, including reaching the load balancer."""
     try:
         with urllib.request.urlopen(f"http://{ip}:{port}/stats", timeout=2) as r:  # nosec B310 - fixed http URL to a task IP
             return json.load(r)
     except (OSError, ValueError):
         return {}
+
+
+def _mark(by_target, measured_by):
+    """Say which side timed each edge, so the dashboard never implies that an
+    Envoy's number and an app's number are the same measurement."""
+    for edge in by_target.values():
+        edge["measuredBy"] = measured_by
+    return by_target
 
 
 def _without_sidecar():
@@ -148,8 +162,8 @@ def handler(event, context):
     def read(task):
         service, ip = task
         if service in balanced:
-            return _app_stats(ip, balanced[service][0])
-        return _stats(ip)
+            return _mark(_app_stats(ip, balanced[service][0]), "app")
+        return _mark(_stats(ip), "envoy")
 
     counters = [
         {"source": source, "task": ip, "target": target, **values}

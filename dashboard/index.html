@@ -122,7 +122,8 @@
         const requests = restarted ? c.requests : c.requests - prev.requests;
         if (requests <= 0) continue;
         const key = `${c.source} ${c.target}`;
-        const edge = edges.get(key) ?? { source: c.source, target: c.target, parts: [] };
+        const edge = edges.get(key)
+          ?? { source: c.source, target: c.target, measuredBy: c.measuredBy, parts: [] };
         edge.parts.push({
           requests, errors: restarted ? c.errors : c.errors - prev.errors,
           p50Ms: c.p50Ms, p99Ms: c.p99Ms,
@@ -132,12 +133,12 @@
         });
         edges.set(key, edge);
       }
-      return [...edges.values()].map(({ source, target, parts }) => {
+      return [...edges.values()].map(({ source, target, measuredBy, parts }) => {
         const requests = parts.reduce((sum, p) => sum + p.requests, 0);
         const errors = parts.reduce((sum, p) => sum + p.errors, 0);
         const sum = key => parts.reduce((total, p) => total + (p[key] ?? 0), 0);
         const zoned = sum('sameZone') + sum('offZone');
-        return { source, target, requests, tps: requests / seconds, errorRate: errors / requests,
+        return { source, target, measuredBy, requests, tps: requests / seconds, errorRate: errors / requests,
                  p50Ms: weighted(parts, 'p50Ms'), p99Ms: weighted(parts, 'p99Ms'),
                  sameZonePct: zoned ? sum('sameZone') * 100 / zoned : null };
       });
@@ -360,7 +361,10 @@
         p50 ${fmtMs(l.p50Ms)} · p99 ${fmtMs(l.p99Ms)}` + (step ? `<br>
         ${muted(`of the p50, ${esc(step.down.via)}: ${fmtMs(step.down.ms)}`)}<br>
         <b>this hop: ~${fmtStep(step.ms)}</b> ${muted(hopVia(l))}` : '')
-        + (l.sameZonePct == null ? '' : `<br>${muted(`${fmtPct(l.sameZonePct / 100)} of calls stayed in the caller's zone`)}`);
+        + (l.sameZonePct == null ? '' : `<br>${muted(`${fmtPct(l.sameZonePct / 100)} of calls stayed in the caller's zone`)}`)
+        + (l.measuredBy == null ? '' : `<br>${muted(l.measuredBy === 'envoy'
+            ? "timed by the caller's Envoy, so it excludes the app's hop to it"
+            : 'timed by the calling app, so it covers the whole call')}`);
     }
 
     // What the hop's time is spent on, which is the comparison the demo makes.
