@@ -36,33 +36,33 @@
     th, td { padding: 3px 0 3px 10px; text-align: right; font-weight: 400; }
     th:first-child, td:first-child { padding-left: 0; text-align: left; }
     /* Hover card: one at a time, beside the pointer, sized for a projector
-       at the back of a dark room: nothing under 14px. --k is a kind's colour. */
+       at the back of a dark room. --k is a kind's colour. */
     #tip {
       position: fixed; left: 0; top: 0; z-index: 3; width: 500px; padding: 18px 22px 20px;
-      display: none; pointer-events: none; line-height: 1.3; font-size: 16px;
+      display: none; pointer-events: none; line-height: 1.3; font-size: 14px;
       background: #161616; border: 1px solid #343330; border-top: 4px solid var(--accent);
       border-radius: 14px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
     }
     #tip.on { display: block; animation: tip-in .14s ease-out; }
     @keyframes tip-in { from { opacity: 0; translate: 0 6px; } }
     #tip svg { display: block; overflow: visible; }
-    .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 26px; font-weight: 600; }
+    .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 22px; font-weight: 600; }
     .head .to { color: var(--muted); font-weight: 400; }
     .who { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
     .who i, .chip i { width: 12px; height: 12px; border-radius: 50%; background: var(--k); box-shadow: 0 0 12px var(--k); }
     .pill {
       margin-left: auto; padding: 4px 12px; border-radius: 999px; white-space: nowrap;
-      font-size: 14px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+      font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
       background: color-mix(in srgb, var(--k) 16%, transparent); border: 1px solid color-mix(in srgb, var(--k) 60%, transparent);
     }
     .label {
       display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 18px 0 6px;
-      font-size: 16px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+      font-size: 14px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
     }
     .label em { font-style: normal; letter-spacing: normal; text-transform: none; font-weight: 400; }
-    .big { font-size: 54px; font-weight: 600; line-height: 1; }
-    .mid { font-size: 32px; font-weight: 600; line-height: 1.1; }
-    .unit { margin-left: 8px; color: var(--muted); font-size: 16px; }
+    .big { font-size: 47px; font-weight: 600; line-height: 1; }
+    .mid { font-size: 28px; font-weight: 600; line-height: 1.1; }
+    .unit { margin-left: 8px; color: var(--muted); font-size: 14px; }
     .row { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; }
     .pair { display: flex; gap: 32px; align-items: baseline; margin-bottom: 2px; }
     .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
@@ -70,10 +70,10 @@
       display: flex; align-items: center; gap: 14px; margin-top: 14px; padding: 10px 14px 8px 8px; border-radius: 12px;
       background: color-mix(in srgb, var(--k) 13%, transparent); border: 1px solid color-mix(in srgb, var(--k) 50%, transparent);
     }
-    .timed b { display: block; font-size: 22px; }
-    .timed span { color: var(--muted); font-size: 16px; }
+    .timed b { display: block; font-size: 19px; }
+    .timed span { color: var(--muted); font-size: 14px; }
     .tag {
-      padding: 2px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; letter-spacing: normal;
+      padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; letter-spacing: normal;
       text-transform: none; color: var(--text); white-space: nowrap;
       background: color-mix(in srgb, var(--k) 16%, transparent); border: 1px solid color-mix(in srgb, var(--k) 60%, transparent);
     }
@@ -84,7 +84,7 @@
     .ok { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; color: var(--muted); }
     .err {
       display: inline-flex; align-items: center; gap: 8px; margin-left: auto; padding: 5px 14px 5px 10px; border-radius: 999px;
-      font-size: 18px; font-weight: 600; color: var(--text);
+      font-size: 16px; font-weight: 600; color: var(--text);
       background: color-mix(in srgb, var(--slower) 16%, transparent); border: 1px solid color-mix(in srgb, var(--slower) 65%, transparent);
     }
     .err svg { color: var(--slower); }
@@ -95,13 +95,13 @@
     .tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 12px; }
     .tasks i { width: 14px; height: 14px; border-radius: 3px; background: var(--k); }
     .tasks span { margin-left: 10px; color: var(--muted); }
-    .chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; font-size: 18px; }
+    .chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; font-size: 16px; }
     .chain .to { color: var(--muted); }
     .chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 9px; border-radius: 8px; background: #262523; }
     .chip i { width: 10px; height: 10px; }
     .delay { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; color: var(--muted); }
-    .mono { margin-top: 8px; font: 15px "Amazon Ember Mono", "Amazon Ember Monospace", ui-monospace, Menlo, monospace; color: var(--muted); }
-    .steps { margin-top: 10px; font-size: 17px; }
+    .mono { margin-top: 8px; font: 13px "Amazon Ember Mono", "Amazon Ember Monospace", ui-monospace, Menlo, monospace; color: var(--muted); }
+    .steps { margin-top: 10px; font-size: 15px; }
     .steps td { padding: 3px 0 3px 12px; }
     .steps td:first-child { padding-left: 0; }
     .steps td:last-child { font-weight: 600; }
@@ -518,13 +518,13 @@
         <line x1="${x(ms)}" x2="${x(ms)}" y1="48" y2="53" stroke="#5c5954"/>
         <text x="${x(ms)}" y="71" text-anchor="${ms === hi ? 'end' : 'middle'}">${text}</text>`).join('');
       const marker = cx => `<circle cx="${cx}" cy="36" r="5" fill="${C.text}" stroke="${SURFACE}" stroke-width="2"/>`;
-      return `<svg width="${W}" height="76" font-size="14" fill="${C.muted}">
+      return `<svg width="${W}" height="76" font-size="12" fill="${C.muted}">
         <defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${pad}" x2="${W - pad}">${stops}</linearGradient></defs>
         <rect x="${pad}" y="32" width="${W - 2 * pad}" height="8" rx="4" fill="url(#${id})" opacity=".25"/>
         <rect x="${a - 8}" y="28" width="${b - a + 16}" height="16" rx="8" fill="url(#${id})"/>
         ${marker(a)}${marker(b)}
-        <text x="${ta}" y="17" text-anchor="middle" fill="${C.text}" font-size="15" font-weight="600">p50</text>
-        <text x="${tb}" y="17" text-anchor="middle" fill="${C.text}" font-size="15" font-weight="600">p99</text>
+        <text x="${ta}" y="17" text-anchor="middle" fill="${C.text}" font-size="13" font-weight="600">p50</text>
+        <text x="${tb}" y="17" text-anchor="middle" fill="${C.text}" font-size="13" font-weight="600">p99</text>
         ${ticks}</svg>`;
     }
 
@@ -608,7 +608,7 @@
       const names = stops.map((s, i) => `<text x="${xs[i]}" y="66" text-anchor="middle">${s.name}</text>`).join('');
       const bracket = `<path d="M${xs[timedFrom]} 19V11H${xs.at(-1)}V19" fill="none" stroke="${C.text}" stroke-width="2.5" stroke-linejoin="round"/>`;
       return `<div class="timed" style="--k:${envoy ? C.service : hopColor(to)}">
-        <svg width="200" height="72" font-size="14" fill="${C.muted}">${bracket}${lines}${marks}${names}</svg>
+        <svg width="200" height="72" font-size="12" fill="${C.muted}">${bracket}${lines}${marks}${names}</svg>
         <div><b>${envoy ? 'Timed by Envoy' : 'Timed by the app'}</b>
           <span>${!envoy ? 'covers the whole call' : edge ? 'the edge proxy is the caller' : 'excludes app → Envoy hop'}</span></div></div>`;
     }
