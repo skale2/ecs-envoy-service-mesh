@@ -21,8 +21,11 @@
 // counting such a service has to do for itself. It runs only with
 // SELF_MEASURE=1, which only the load-balanced services set.
 //
-// Every answer carries the answering task's zone in X-Zone, so a caller can
-// tell whether the call stayed in its own zone.
+// Every answer carries the answering task's zone in X-Zone, and a caller that
+// counts its own calls compares it with its own zone. The dashboard's zone
+// figure for a mesh service comes only from Envoy's zone-routing counters,
+// and for a load-balanced service only from that app count: two methods,
+// not one.
 package main
 
 import (
@@ -155,8 +158,8 @@ func reply(w http.ResponseWriter, code int, b body) {
 	if err != nil {
 		code, data = http.StatusBadGateway, []byte(`{"error":"downstream returned invalid JSON"}`)
 	}
-	// The caller compares this with its own zone, so it can tell how often the
-	// proxy in the path kept the call in one zone.
+	// A caller that counts its own calls compares this with its own zone, to
+	// tell how often the load balancer in the path kept the call in one zone.
 	if zone != "" {
 		w.Header().Set("X-Zone", zone)
 	}
