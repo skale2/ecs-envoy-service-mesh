@@ -46,14 +46,15 @@ STAT = re.compile(r"^cluster\.([^.]+)\."
 STATS_URL = "http://{}:%d/stats?usedonly&format=json&filter=%s" % (
     ADMIN_PORT, urllib.parse.quote(STAT.pattern))
 
-# Envoy's zone-routing counters per upstream: it either sent the request to a
-# host in its own zone, or it had to look further.
+# Envoy's zone-routing counters per upstream. all_directly: every request may
+# stay in its own zone, and this one did. sampled: only a share may, and this
+# one was picked to. cross_zone: it was not, and went to another zone.
 _COUNTER = {
     "upstream_rq_total": "requests",
     "upstream_rq_4xx": "errors",
     "upstream_rq_5xx": "errors",
     "lb_zone_routing_all_directly": "sameZone",
-    "lb_zone_routing_sampled": "offZone",
+    "lb_zone_routing_sampled": "sameZone",
     "lb_zone_routing_cross_zone": "offZone",
 }
 
