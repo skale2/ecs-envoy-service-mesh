@@ -1,3 +1,15 @@
+/**
+ * A service joins the mesh.
+ *
+ * Each task runs the app with an Envoy sidecar beside it. As a task starts, ECS
+ * registers its IP in Cloud Map. The service's row in the registry tells the
+ * transformer to route it: the transformer turns the registry and Cloud Map
+ * into the four files (cds/eds/lds/rds) in the S3 bucket, and every sidecar
+ * pulls them from there.
+ *
+ * Both ways of creating a service use this construct: the CDK app directly, and
+ * `POST /services` through a template synthesized from it.
+ */
 import * as cdk from 'aws-cdk-lib';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -49,10 +61,8 @@ export interface MeshServiceProps {
 }
 
 /**
- * A service in the mesh: the app, its Envoy sidecar, and a row in the registry.
- *
- * Both ways of creating a service use this construct: the CDK app directly, and
- * `POST /services` through a template synthesized from it.
+ * A service in the mesh: its task, its Cloud Map service, its ECS service, and
+ * its registry row.
  */
 export class MeshService extends Construct {
   constructor(scope: Construct, id: string, props: MeshServiceProps) {
@@ -61,29 +71,8 @@ export class MeshService extends Construct {
     const appPort = props.appPort ?? DEFAULT_APP_PORT;
     const proxy = props.proxy ?? 'envoy';
     const withSidecar = proxy === 'envoy';
-    const logging = serviceLogs(this, mesh, name);
 
-    // awsvpc gives the task one network namespace, so the sidecar's iptables
-    // rules also catch the app's traffic, with no change to the app.
-    const taskDef = new ecs.Ec2TaskDefinition(this, 'TaskDef', {
-      networkMode: ecs.NetworkMode.AWS_VPC,
-      executionRole: importRole(this, 'ExecRole', mesh.executionRoleArn),
-      taskRole: importRole(this, 'TaskRole', mesh.taskRoleArn),
-    });
-    const app = addApp(this, taskDef, props, appPort, logging);
-    if (withSidecar) {
-      const envoy = addEnvoy(this, taskDef, mesh, name, logging, props.containerCpu ?? DEFAULT_CONTAINER_CPU);
-      // The app starts only once Envoy is healthy, which is after the iptables
-      // rules are in place, so no call of the app's can bypass the mesh.
-      app.addContainerDependencies({
-        container: envoy,
-        condition: ecs.ContainerDependencyCondition.HEALTHY,
-      });
-      addMetricsAgent(taskDef, logging);
-    } else {
-      // No Envoy counts this app's calls, so the sample app counts them itself.
-      app.addEnvironment('SELF_MEASURE', '1');
-    }
+    const taskDef = addTaskDefinition(this, props, appPort, withSidecar);
 
     // ECS registers each task's IP here as it starts, and the transformer reads them.
     const cloudMap = new servicediscovery.CfnService(this, 'CloudMapService', {
@@ -144,14 +133,47 @@ export class MeshService extends Construct {
         revision: props.revision,
       });
       entry.resource.addDependency(service);
-      // It lives and dies with the service. A load generator, which nothing
-      // calls, gets none.
+      // The dashboard charts the calls a service receives, so a load
+      // generator, which nothing calls, gets none.
       addServiceDashboard(this, name, withSidecar);
     }
   }
 }
 
 type Logging = (container: string) => ecs.LogDriver;
+
+/**
+ * The task: the app, plus, with a sidecar, Envoy and the agent that ships its
+ * metrics. awsvpc gives the task one network namespace, so the sidecar's
+ * iptables rules also catch the app's traffic, with no change to the app.
+ */
+function addTaskDefinition(
+  scope: Construct, props: MeshServiceProps, appPort: number, withSidecar: boolean,
+) {
+  const { mesh, serviceName: name } = props;
+  const cpu = props.containerCpu ?? DEFAULT_CONTAINER_CPU;
+  const logging = serviceLogs(scope, mesh, name);
+  const taskDef = new ecs.Ec2TaskDefinition(scope, 'TaskDef', {
+    networkMode: ecs.NetworkMode.AWS_VPC,
+    executionRole: importRole(scope, 'ExecRole', mesh.executionRoleArn),
+    taskRole: importRole(scope, 'TaskRole', mesh.taskRoleArn),
+  });
+  const app = addApp(scope, taskDef, props, appPort, cpu, logging);
+  if (withSidecar) {
+    const sidecar = addSidecar(scope, taskDef, mesh, name, cpu, logging);
+    // The app starts only once Envoy is healthy, which is after the iptables
+    // rules are in place, so no call of the app's can bypass the mesh.
+    app.addContainerDependencies({
+      container: sidecar,
+      condition: ecs.ContainerDependencyCondition.HEALTHY,
+    });
+    addMetricsAgent(taskDef, logging);
+  } else {
+    // No Envoy counts this app's calls, so the sample app counts them itself.
+    app.addEnvironment('SELF_MEASURE', '1');
+  }
+  return taskDef;
+}
 
 function importRole(scope: Construct, id: string, arn: string) {
   return iam.Role.fromRoleArn(scope, id, arn, { mutable: false });
@@ -169,7 +191,7 @@ function serviceLogs(scope: Construct, mesh: MeshRef, name: string): Logging {
 
 function addApp(
   scope: Construct, taskDef: ecs.TaskDefinition, props: MeshServiceProps,
-  appPort: number, logging: Logging,
+  appPort: number, cpu: number, logging: Logging,
 ) {
   // appPort is a number in the CDK app and a parameter in the template;
   // stringifyNumber handles both.
@@ -178,7 +200,7 @@ function addApp(
     image: ecs.ContainerImage.fromRegistry(props.appImage),
     essential: true,
     memoryLimitMiB: 256,
-    cpu: props.containerCpu ?? DEFAULT_CONTAINER_CPU,
+    cpu,
     environment: {
       APP_PORT: port,
       SERVICE_NAME: props.serviceName,
@@ -202,9 +224,9 @@ function addApp(
   });
 }
 
-function addEnvoy(
+function addSidecar(
   scope: Construct, taskDef: ecs.TaskDefinition, mesh: MeshRef, name: string,
-  logging: Logging, cpu: number,
+  cpu: number, logging: Logging,
 ) {
   // nosec: NET_ADMIN and NET_RAW are what iptables needs, for this container
   // only. Envoy itself runs as UID 101.
@@ -219,6 +241,9 @@ function addEnvoy(
     memoryLimitMiB: 256,
     cpu,
     linuxParameters,
+    // The sidecar pulls the four files from S3_BUCKET, as SERVICE_NAME's proxy.
+    // SIDECAR=1 installs the iptables rules; the edge proxy runs the same image
+    // without them.
     environment: {
       S3_BUCKET: mesh.xdsBucket,
       SERVICE_NAME: name,
