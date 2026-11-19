@@ -135,9 +135,11 @@ export class MeshEdgeProxy extends Construct {
       vpc: props.vpc,
       internetFacing: false,
       crossZoneEnabled: true,
-      // AZ affinity: prefer routing clients to edge proxy tasks in the same
-      // AZ, reducing cross-AZ hops and latency. Envoy then does its own
-      // zone-aware routing to pick same-AZ backends when possible.
+      // AZ affinity: a client resolves the NLB to its node in the client's own
+      // AZ, and cross-zone load balancing takes it on to the edge proxy task.
+      // The edge runs one task, so Envoy does not apply zone-aware routing
+      // there (that needs the edge itself in two zones or more), and it
+      // spreads requests across a service's replicas in every zone.
       clientRoutingPolicy: elbv2.ClientRoutingPolicy.AVAILABILITY_ZONE_AFFINITY,
     });
 
