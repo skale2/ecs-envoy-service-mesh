@@ -108,6 +108,22 @@
       border-radius: 12px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
     }
     #detail.on { display: block; animation: tip-in .18s ease-out; }
+    .card .src, .two .src {
+      margin-top: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+      font: 11px "Amazon Ember Mono", "Amazon Ember Monospace", ui-monospace, Menlo, monospace; color: var(--muted); opacity: .8;
+    }
+    /* Search: Ctrl-F. Top centre, in the hover card's look. */
+    #search {
+      position: fixed; top: 16px; left: calc(50% - 200px); z-index: 4; width: 400px; box-sizing: border-box;
+      display: none; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; font-size: 12px; color: var(--muted);
+      background: #161616; border: 1px solid #343330; border-top: 3px solid var(--text);
+      border-radius: 12px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
+    }
+    #search.on { display: flex; animation: tip-in .14s ease-out; }
+    #search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: 600 15px "Amazon Ember", system-ui, sans-serif; }
+    #search #count { white-space: nowrap; }
+    #search button { border: 0; background: none; color: var(--muted); font: 20px/1 system-ui, sans-serif; cursor: pointer; padding: 0 2px; }
+    #search button:hover { color: var(--text); }
     #detail svg { display: block; overflow: visible; }
     #detail .top { display: flex; align-items: flex-start; gap: 12px; }
     #detail .top .head { flex: 1; font-size: 20px; }
@@ -125,7 +141,7 @@
       border: 1px solid #45433f;
     }
     .cw:hover { border-color: var(--text); }
-    .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; transition: opacity .2s; }
+    .charts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin-top: 12px; transition: opacity .2s; }
     .stale { opacity: .45; }
     .card { padding: 8px 12px 6px; border-radius: 10px; background: #1c1c1b; border: 1px solid #2a2927; }
     .card .row { align-items: flex-start; }
@@ -143,7 +159,7 @@
     #detail .chip { border: 0; font-size: 13px; }
     #detail .chip:hover { background: #33312e; }
     #detail .chip .unit { margin-left: 2px; font-size: 11px; }
-    .two { display: grid; grid-template-columns: 388px 1fr; gap: 24px; align-items: start; }
+    .two { display: grid; grid-template-columns: 388px minmax(0, 1fr); gap: 24px; align-items: start; }
     #detail table { font-size: 13px; }
     #detail th { font-size: 11px; color: var(--muted); }
   </style>
@@ -169,6 +185,12 @@
   <div id="feed" class="panel"></div>
   <div id="detail"></div>
   <div id="tip"></div>
+  <div id="search">
+    <svg width="15" height="15" viewBox="0 0 15 15"><circle cx="6.5" cy="6.5" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2l3.6 3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    <input id="q" placeholder="Find a service" spellcheck="false" autocomplete="off" aria-label="Find a service">
+    <span id="count"></span>
+    <button id="qx" aria-label="Close search">×</button>
+  </div>
   <div id="graph"></div>
 
   <script>
@@ -268,6 +290,9 @@
     let loose = null;             // the group being dragged, free until it settles
     let selected = null;          // the detail view's node id, or "source target" for an edge
     let hovered = null;           // the node or link under the pointer
+    let query = '';               // the search, lower case; empty shows everything
+    let kept = null;              // the ids the search shows, or null for all of them
+    const hits = new Set();       // the ids whose names match it
 
     const radius = n => 4 + 3 * Math.log10(1 + (n.shownTraffic ?? 0));
     const loadTarget = id => id.slice(0, -'-load'.length);
@@ -396,6 +421,12 @@
       }
 
       ctx.globalAlpha = alpha;
+      if (hits.has(n.id)) {
+        ctx.fillStyle = 'rgba(236, 234, 230, 0.16)';
+        ctx.strokeStyle = C.text;
+        ctx.lineWidth = 2 / scale;
+        ctx.beginPath(); ctx.arc(n.x, n.y, r + 10 / scale, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+      }
       ctx.shadowColor = color;
       ctx.shadowBlur = 18;
       ctx.fillStyle = color;
@@ -413,7 +444,7 @@
         ctx.beginPath(); ctx.arc(n.x, n.y, r + 7 / scale, 0, 2 * Math.PI); ctx.stroke();
       }
 
-      ctx.font = `${12 / scale}px "Amazon Ember", system-ui, sans-serif`;
+      ctx.font = `${hits.has(n.id) ? 600 : 400} ${12 / scale}px "Amazon Ember", system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
       ctx.fillStyle = C.text;
@@ -724,6 +755,8 @@
         ctx.fillStyle = color;
         ctx.beginPath(); ctx.arc(n.x, n.y, radius(n) + 3, 0, 2 * Math.PI); ctx.fill();
       })
+      .nodeVisibility(n => !kept || kept.has(n.id))
+      .linkVisibility(l => !kept || kept.has(end(l.source)))
       .onNodeHover(hover)
       .onNodeClick(n => openDetail(n.id))
       .onBackgroundClick(closeDetail)
@@ -969,6 +1002,41 @@
       }
     }
 
+    // Where each series comes from, as service-api/metrics.py queries it:
+    // the Envoy stat, and the metric the CloudWatch agent publishes it as in
+    // /ecs/envoy-mesh/StatsD. A series not listed here is drawn without one.
+    function sourceOf(id, name, target, period) {
+      const svc = target ?? name;
+      const calls = target ? `mesh.service="${name}" envoy.cluster_name="${target}"` : `envoy.cluster_name="${name}"`;
+      const sends = `mesh.service="${name}" envoy.http_conn_manager_prefix="mesh_http"`;
+      const rate = `Sum ÷ ${period} s`, worst = target ? '' : ', MAX over callers';
+      const c4 = `${calls} envoy.response_code_class="4"`, c5 = `${calls} envoy.response_code_class="5"`;
+      const src = {
+        requests: [`cluster.${svc}.upstream_rq_total`, 'envoy_cluster_upstream_rq_total', rate, calls],      // metrics.py:76-77
+        errors_4xx: [`cluster.${svc}.upstream_rq_4xx`, 'envoy_cluster_upstream_rq_xx', rate, c4],             // :78-79
+        errors_5xx: [`cluster.${svc}.upstream_rq_5xx`, 'envoy_cluster_upstream_rq_xx', rate, c5],             // :80-81
+        latency_p50: [`cluster.${svc}.upstream_rq_time`, 'envoy_cluster_upstream_rq_time', `p50${worst}`, calls],  // :82
+        latency_p99: [`cluster.${svc}.upstream_rq_time`, 'envoy_cluster_upstream_rq_time', `p99${worst}`, calls],  // :83
+        same_zone: [`cluster.${svc}.zone.<from>.<to>.upstream_rq_<N>xx`, 'envoy_cluster_zone_<from>_<to>_upstream_rq_xx',
+          'Sum, same-zone pairs ÷ all pairs', calls],                                                     // :114-128
+        healthy_replicas: [`cluster.${svc}.membership_healthy`, 'envoy_cluster_membership_healthy', 'Average, MAX', calls],  // :87-88
+        sent: ['http.mesh_http.downstream_rq_total', 'envoy_http_downstream_rq_total', rate, sends],          // :92
+        sent_5xx: ['http.mesh_http.downstream_rq_5xx', 'envoy_http_downstream_rq_xx', rate,
+          `${sends} envoy.response_code_class="5"`],                                                       // :93-94
+        envoy_memory: ['server.memory_allocated', 'envoy_server_memory_allocated', 'Average, AVG ÷ 1 MiB',
+          `mesh.service="${name}"`],                                                                       // :95-96
+        connections: [`cluster.${svc}.upstream_cx_active`, 'envoy_cluster_upstream_cx_active', 'Average, AVG', calls],  // :103-104
+        in_flight: [`cluster.${svc}.upstream_rq_active`, 'envoy_cluster_upstream_rq_active', 'Average, AVG', calls],    // :105-106
+        connect_failures: [`cluster.${svc}.upstream_cx_connect_fail`, 'envoy_cluster_upstream_cx_connect_fail', rate, calls],  // :107-108
+        circuit_open: [`cluster.${svc}.circuit_breakers.default.{rq,rq_pending,cx}_open`,
+          'envoy_cluster_circuit_breakers_default_{rq,rq_pending,cx}_open', 'Maximum, MAX of the three', calls],  // :98-110
+      }[id];
+      if (!src) return '';
+      const [stat, metric, how, where] = src;
+      const full = `Envoy stat ${stat} · CloudWatch /ecs/envoy-mesh/StatsD ${metric} {${where}} · ${how}`;
+      return `<div class="src" title="${esc(full)}">envoy ${esc(stat)} · ${esc(how)}</div>`;
+    }
+
     function renderDetail() {
       const panel = $('detail');
       panel.classList.toggle('on', selected != null);
@@ -1003,7 +1071,7 @@
           const [num, unit] = valueParts(s.points.findLast(p => p[1] != null)[1], s.unit);
           return `<div class="card"><div class="row"><h4>${esc(s.label)}</h4>
             <div><b class="now">${esc(num)}</b><span class="unit">${esc(unit)}</span></div></div>
-            <div class="plot" data-i="${i}"></div></div>`;
+            <div class="plot" data-i="${i}"></div>${sourceOf(s.id, name, target, detail.periodSeconds)}</div>`;
         }).join('')}</div>${empty.length ? `<div class="empty"><b>No data in this range</b>, which means no traffic:
           ${empty.map(s => esc(s.label)).join(' · ')}</div>` : ''}`;
       }
@@ -1027,7 +1095,8 @@
             · ${t.responseBytes} B · ${esc(t.status.toLowerCase())}</em></div>
           <div class="two"><div>${loads.get(name) ? timeBlock(loads.get(name)) : ''}</div>
             <div><div class="label">As the load generator measured it</div>
-              <table><tr><th>window</th><th>req/s</th><th>errors</th><th>p50</th><th>p99</th></tr>${windows.join('')}</table></div></div>`;
+              <table><tr><th>window</th><th>req/s</th><th>errors</th><th>p50</th><th>p99</th></tr>${windows.join('')}</table>
+              <div class="src" title="Fortio's JSON result per task and window, from CloudWatch Logs /ecs/demo.mesh/${esc(loadTarget(name))}-load, streams app/">fortio load · ActualQPS, RetCodes, histogram</div></div></div>`;
       } else if (detailLoad) {
         test = `<div class="note" style="--k:${C.slower}"><b>Load test unavailable.</b> ${esc(detailLoad.error ?? '')}</div>`;
       }
@@ -1056,7 +1125,62 @@
     });
     $('detail').addEventListener('pointermove', cross);
     $('detail').addEventListener('pointerleave', cross);
-    addEventListener('keydown', e => { if (e.key === 'Escape' && selected) closeDetail(); });
+
+    // ---------------------------------------------------------------------
+    // Search. Ctrl-F (Cmd-F on a Mac) opens it, and the graph shows only the
+    // groups of services, joined by edges in either direction, that hold a
+    // name containing the query. The rest is hidden, not removed, so the
+    // layout doesn't move; Esc or × brings it all back.
+    // ---------------------------------------------------------------------
+
+    function applySearch() {
+      hits.clear();
+      if (!query) {
+        kept = null;
+        $('count').textContent = '';
+        return;
+      }
+      const live = [...nodes.values()].filter(n => !n.leftAt);
+      for (const n of live) if (n.id.toLowerCase().includes(query)) hits.add(n.id);
+      const parent = new Map(live.map(n => [n.id, n.id]));
+      const root = id => parent.get(id) === id ? id : root(parent.get(id));
+      for (const l of links.values()) {
+        const a = end(l.source), b = end(l.target);
+        if (parent.has(a) && parent.has(b)) parent.set(root(a), root(b));
+      }
+      const groups = new Set([...hits].map(root));
+      kept = new Set(live.map(n => n.id).filter(id => groups.has(root(id))));
+      $('count').textContent = hits.size
+        ? `${hits.size} match${hits.size === 1 ? '' : 'es'} in ${plural(groups.size, 'group')}` : 'no matches';
+    }
+
+    function openSearch() {
+      $('search').classList.add('on');
+      $('q').focus();
+      $('q').select();
+    }
+
+    function closeSearch() {
+      $('search').classList.remove('on');
+      $('q').value = query = '';
+      $('q').blur();
+      applySearch();
+    }
+
+    $('q').addEventListener('input', e => {
+      query = e.target.value.trim().toLowerCase();
+      applySearch();
+    });
+    $('qx').addEventListener('click', closeSearch);
+    addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();          // this search, not the browser's
+        openSearch();
+      } else if (e.key === 'Escape') {
+        if ($('search').classList.contains('on')) closeSearch();
+        else if (selected) closeDetail();
+      }
+    });
 
     // ---------------------------------------------------------------------
     // Polling
@@ -1120,6 +1244,7 @@
       if (first) { renderFeed(); return; }
       for (const l of links.values()) remember(l, 'tpsSeen', l.tps);
       for (const n of nodes.values()) { remember(n, 'inSeen', n.inbound.tps); remember(n, 'outSeen', n.outbound.tps); }
+      if (query) applySearch();     // a service that joins a shown group shows too
 
       // When the shape changes, lay it out fully before drawing and reframe
       // it. When only the rates change, leave the layout and the view alone.
