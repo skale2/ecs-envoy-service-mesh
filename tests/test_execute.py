@@ -149,7 +149,7 @@ def test_the_first_look_is_soon_and_the_gaps_widen(ecs, ssm):
     running = {"Status": "InProgress"}
     ssm.answers.extend([running] * 6)
     handler.execute_command("envoy-b", "hostname", SECOND)
-    assert ssm.calls["sleeps"] == [0.3, 0.3, 0.5, 0.5, 1, 1, 1]
+    assert ssm.calls["sleeps"] == [0.5, 0.15, 0.15, 0.15, 0.2, 0.2, 0.2]
 
 
 def test_a_throttled_poll_backs_off_and_carries_on(ecs, ssm):
@@ -157,7 +157,7 @@ def test_a_throttled_poll_backs_off_and_carries_on(ecs, ssm):
     ssm.answers.append(ClientError({"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}},
                                    "GetCommandInvocation"))
     body = json.loads(handler.execute_command("envoy-b", "hostname", SECOND)["body"])
-    assert body["status"] == "Success" and ssm.calls["sleeps"][:3] == [0.3, 1, 0.3]
+    assert body["status"] == "Success" and ssm.calls["sleeps"][:3] == [0.5, 1, 0.15]
 
 
 def test_a_task_gone_since_it_was_cached_is_looked_up_afresh(ecs, ssm):
