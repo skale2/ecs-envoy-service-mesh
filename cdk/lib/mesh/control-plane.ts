@@ -37,6 +37,8 @@ export class MeshControlPlane extends Construct {
   public readonly registryTable: dynamodb.Table;
   /** Custom-resource ServiceToken both entrypoints use to register a service. */
   public readonly registryWriterArn: string;
+  /** The provider behind it, for a registry entry in the mesh stack to wait on. */
+  public readonly registryWriter: Construct;
 
   constructor(scope: Construct, id: string, props: MeshControlPlaneProps) {
     super(scope, id);
@@ -103,13 +105,15 @@ export class MeshControlPlane extends Construct {
       },
       policy: cr.AwsCustomResourcePolicy.fromStatements([
         new iam.PolicyStatement({
-          actions: ['dynamodb:DescribeTable', 'dynamodb:PutItem', 'dynamodb:DeleteItem'],
+          // PutItem for stacks still on a template from before rows had a status.
+          actions: ['dynamodb:DescribeTable', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
           resources: [this.registryTable.tableArn],
         }),
       ]),
       installLatestAwsSdk: false,
     });
 
+    this.registryWriter = registryProvider;
     const provider = registryProvider.node.findChild('Provider') as lambda.SingletonFunction;
     this.registryWriterArn = provider.functionArn;
     // Per-service stacks are separate stacks, so CloudFormation reaches this

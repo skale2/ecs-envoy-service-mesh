@@ -68,6 +68,8 @@ export class Mesh extends Construct {
   /** What a MeshService needs from this mesh. Also what gets exported. */
   public readonly ref: MeshRef;
   public readonly capacityProvider: ecs.AsgCapacityProvider;
+  /** The registry writer, which a service declared in this stack must wait for. */
+  public readonly registryWriter: Construct;
 
   private readonly _edgeProxy: MeshEdgeProxy;
 
@@ -199,6 +201,7 @@ export class Mesh extends Construct {
       clusterArn: this.cluster.clusterArn,
     });
     this.registryTable = controlPlane.registryTable;
+    this.registryWriter = controlPlane.registryWriter;
 
     const envoySidecarImage = new ecr_assets.DockerImageAsset(this, 'EnvoySidecarImage', {
       directory: props.envoySidecarDir,

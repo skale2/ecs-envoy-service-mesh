@@ -33,9 +33,18 @@ def handler(event, context):
     land here, and the event is never read: deriving everything makes the
     function idempotent, so a missed event costs only latency.
     """
-    services = aws_io.read_registry(REGISTRY_TABLE)
+    services = {name: s for name, s in aws_io.read_registry(REGISTRY_TABLE).items() if routable(s)}
     generate_and_upload(services)
     return {"statusCode": 200, "body": f"generated config for {len(services)} services"}
+
+
+def routable(service):
+    """Whether callers can be sent to a service: its stack has made it READY,
+    or it is UPDATING and still serving, and its row holds what a route needs,
+    a port, and an address if a load balancer fronts it. A service that is
+    CREATING, FAILED or DELETING is left out."""
+    return (service["status"] in ("READY", "UPDATING") and service["port"] is not None
+            and (service["proxy"] == "envoy" or service["address"] is not None))
 
 
 def generate_and_upload(services):

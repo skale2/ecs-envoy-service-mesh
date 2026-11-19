@@ -12,15 +12,20 @@ export interface MeshRegistryEntryProps {
   port: string;
   /** More string attributes for the row, e.g. how the service is reached. */
   attributes?: Record<string, string>;
+  /**
+   * The change this deploy makes, recorded on the row. A new value on every
+   * stack update is what makes the entry run, and report READY, every time.
+   */
+  revision?: string;
 }
 
 /**
- * One row in the mesh service registry, expressed as a CloudFormation
- * resource so the stack that owns the service owns its registration.
+ * A service's row in the mesh registry, made READY by the stack that owns the
+ * service, as its last resource: nothing routes to a service until its stack
+ * has finished, and the row disappears when the stack does.
  *
- * Nothing routes to a service until its row exists, and the row disappears
- * when the stack does — which is why this is a resource rather than an API
- * call made alongside the deploy.
+ * The service API writes the row first, CREATING, so this updates it rather
+ * than putting it, and it adds what callers need to reach the service.
  *
  * Both entrypoints use this: the `MeshService` construct creates one in the
  * mesh stack, and the per-service template creates one in its own stack. The
@@ -44,23 +49,31 @@ export class MeshRegistryEntry extends Construct {
         physicalResourceId: { id: props.serviceName },
       });
 
-    const put = sdkCall('putItem', {
+    const fields: Record<string, object> = {
+      port: { N: props.port },
+      status: { S: 'READY' },
+      ...(props.revision !== undefined && { revision: { S: props.revision } }),
+      ...Object.fromEntries(Object.entries(props.attributes ?? {}).map(([k, v]) => [k, { S: v }])),
+    };
+    const ready = sdkCall('updateItem', {
       TableName: props.tableName,
-      Item: {
-        ...key,
-        port: { N: props.port },
-        ...Object.fromEntries(Object.entries(props.attributes ?? {}).map(([k, v]) => [k, { S: v }])),
+      Key: key,
+      UpdateExpression: `SET ${Object.keys(fields).map(f => `#${f} = :${f}`).join(', ')} REMOVE #reason`,
+      ExpressionAttributeNames: {
+        ...Object.fromEntries(Object.keys(fields).map(f => [`#${f}`, f])),
+        '#reason': 'reason',
       },
+      ExpressionAttributeValues: Object.fromEntries(Object.entries(fields).map(([f, v]) => [`:${f}`, v])),
     });
 
     this.resource = new cdk.CfnResource(this, 'Resource', {
       type: 'Custom::MeshRegistryEntry',
       properties: {
         ServiceToken: props.serviceToken,
-        // Create and Update are the same PutItem: the row is keyed by name,
-        // so re-putting it is how a changed port lands.
-        Create: put,
-        Update: put,
+        // Create and Update are the same: the stack has finished, so the
+        // service is READY, at its current port and address.
+        Create: ready,
+        Update: ready,
         Delete: sdkCall('deleteItem', { TableName: props.tableName, Key: key }),
         InstallLatestAwsSdk: false,
       },

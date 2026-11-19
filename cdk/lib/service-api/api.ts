@@ -4,6 +4,8 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as events from 'aws-cdk-lib/aws-events';
+import * as events_targets from 'aws-cdk-lib/aws-events-targets';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import * as path from 'path';
@@ -70,6 +72,41 @@ export class MeshServiceApi extends Construct {
     });
     props.registryTable.grantReadData(fn);
     props.xdsBucket.grantRead(fn);
+    // POST writes a service's row before it starts the stack.
+    fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
+      resources: [props.registryTable.tableArn],
+    }));
+
+    // A service's status follows its stack: CloudFormation reports every
+    // status change of a mesh-svc-* stack, and status.py writes it to the row.
+    const serviceStacks = stack.formatArn({
+      service: 'cloudformation', resource: 'stack', resourceName: 'mesh-svc-',
+      arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
+    });
+    const status = new lambda.Function(this, 'Status', {
+      runtime: lambda.Runtime.PYTHON_3_11,
+      handler: 'status.handler',
+      code,
+      timeout: cdk.Duration.seconds(30),
+      environment: { REGISTRY_TABLE: props.registryTable.tableName },
+    });
+    status.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
+      resources: [props.registryTable.tableArn],
+    }));
+    status.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents'],
+      resources: [`${serviceStacks}*`],
+    }));
+    new events.Rule(this, 'ServiceStackStatus', {
+      eventPattern: {
+        source: ['aws.cloudformation'],
+        detailType: ['CloudFormation Stack Status Change'],
+        detail: { 'stack-id': events.Match.prefix(serviceStacks) },
+      },
+      targets: [new events_targets.LambdaFunction(status)],
+    });
 
     const allow = (actions: string[], resources: string[]) =>
       fn.addToRolePolicy(new iam.PolicyStatement({ actions, resources }));

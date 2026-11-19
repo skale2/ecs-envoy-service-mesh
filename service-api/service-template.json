@@ -100,6 +100,11 @@
       "Default": 1,
       "MaxValue": 200,
       "MinValue": 0
+    },
+    "Revision": {
+      "Type": "String",
+      "Default": "none",
+      "Description": "The change this deploy makes"
     }
   },
   "Resources": {
@@ -430,17 +435,21 @@
           "Fn::Join": [
             "",
             [
-              "{\"service\":\"DynamoDB\",\"action\":\"putItem\",\"parameters\":{\"TableName\":\"",
+              "{\"service\":\"DynamoDB\",\"action\":\"updateItem\",\"parameters\":{\"TableName\":\"",
               {
                 "Ref": "MeshregistryTable"
               },
-              "\",\"Item\":{\"name\":{\"S\":\"",
+              "\",\"Key\":{\"name\":{\"S\":\"",
               {
                 "Ref": "ServiceName"
               },
-              "\"},\"port\":{\"N\":\"",
+              "\"}},\"UpdateExpression\":\"SET #port = :port, #status = :status, #revision = :revision REMOVE #reason\",\"ExpressionAttributeNames\":{\"#port\":\"port\",\"#status\":\"status\",\"#revision\":\"revision\",\"#reason\":\"reason\"},\"ExpressionAttributeValues\":{\":port\":{\"N\":\"",
               {
                 "Ref": "AppPort"
+              },
+              "\"},\":status\":{\"S\":\"READY\"},\":revision\":{\"S\":\"",
+              {
+                "Ref": "Revision"
               },
               "\"}}},\"physicalResourceId\":{\"id\":\"",
               {
@@ -454,17 +463,21 @@
           "Fn::Join": [
             "",
             [
-              "{\"service\":\"DynamoDB\",\"action\":\"putItem\",\"parameters\":{\"TableName\":\"",
+              "{\"service\":\"DynamoDB\",\"action\":\"updateItem\",\"parameters\":{\"TableName\":\"",
               {
                 "Ref": "MeshregistryTable"
               },
-              "\",\"Item\":{\"name\":{\"S\":\"",
+              "\",\"Key\":{\"name\":{\"S\":\"",
               {
                 "Ref": "ServiceName"
               },
-              "\"},\"port\":{\"N\":\"",
+              "\"}},\"UpdateExpression\":\"SET #port = :port, #status = :status, #revision = :revision REMOVE #reason\",\"ExpressionAttributeNames\":{\"#port\":\"port\",\"#status\":\"status\",\"#revision\":\"revision\",\"#reason\":\"reason\"},\"ExpressionAttributeValues\":{\":port\":{\"N\":\"",
               {
                 "Ref": "AppPort"
+              },
+              "\"},\":status\":{\"S\":\"READY\"},\":revision\":{\"S\":\"",
+              {
+                "Ref": "Revision"
               },
               "\"}}},\"physicalResourceId\":{\"id\":\"",
               {

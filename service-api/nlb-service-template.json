@@ -100,6 +100,11 @@
       "Default": 1,
       "MaxValue": 200,
       "MinValue": 0
+    },
+    "Revision": {
+      "Type": "String",
+      "Default": "none",
+      "Description": "The change this deploy makes"
     }
   },
   "Resources": {
@@ -421,19 +426,23 @@
           "Fn::Join": [
             "",
             [
-              "{\"service\":\"DynamoDB\",\"action\":\"putItem\",\"parameters\":{\"TableName\":\"",
+              "{\"service\":\"DynamoDB\",\"action\":\"updateItem\",\"parameters\":{\"TableName\":\"",
               {
                 "Ref": "MeshregistryTable"
               },
-              "\",\"Item\":{\"name\":{\"S\":\"",
+              "\",\"Key\":{\"name\":{\"S\":\"",
               {
                 "Ref": "ServiceName"
               },
-              "\"},\"port\":{\"N\":\"",
+              "\"}},\"UpdateExpression\":\"SET #port = :port, #status = :status, #revision = :revision, #proxy = :proxy, #address = :address REMOVE #reason\",\"ExpressionAttributeNames\":{\"#port\":\"port\",\"#status\":\"status\",\"#revision\":\"revision\",\"#proxy\":\"proxy\",\"#address\":\"address\",\"#reason\":\"reason\"},\"ExpressionAttributeValues\":{\":port\":{\"N\":\"",
               {
                 "Ref": "AppPort"
               },
-              "\"},\"proxy\":{\"S\":\"nlb\"},\"address\":{\"S\":\"",
+              "\"},\":status\":{\"S\":\"READY\"},\":revision\":{\"S\":\"",
+              {
+                "Ref": "Revision"
+              },
+              "\"},\":proxy\":{\"S\":\"nlb\"},\":address\":{\"S\":\"",
               {
                 "Fn::GetAtt": [
                   "ServiceNlbD3DB596A",
@@ -452,19 +461,23 @@
           "Fn::Join": [
             "",
             [
-              "{\"service\":\"DynamoDB\",\"action\":\"putItem\",\"parameters\":{\"TableName\":\"",
+              "{\"service\":\"DynamoDB\",\"action\":\"updateItem\",\"parameters\":{\"TableName\":\"",
               {
                 "Ref": "MeshregistryTable"
               },
-              "\",\"Item\":{\"name\":{\"S\":\"",
+              "\",\"Key\":{\"name\":{\"S\":\"",
               {
                 "Ref": "ServiceName"
               },
-              "\"},\"port\":{\"N\":\"",
+              "\"}},\"UpdateExpression\":\"SET #port = :port, #status = :status, #revision = :revision, #proxy = :proxy, #address = :address REMOVE #reason\",\"ExpressionAttributeNames\":{\"#port\":\"port\",\"#status\":\"status\",\"#revision\":\"revision\",\"#proxy\":\"proxy\",\"#address\":\"address\",\"#reason\":\"reason\"},\"ExpressionAttributeValues\":{\":port\":{\"N\":\"",
               {
                 "Ref": "AppPort"
               },
-              "\"},\"proxy\":{\"S\":\"nlb\"},\"address\":{\"S\":\"",
+              "\"},\":status\":{\"S\":\"READY\"},\":revision\":{\"S\":\"",
+              {
+                "Ref": "Revision"
+              },
+              "\"},\":proxy\":{\"S\":\"nlb\"},\":address\":{\"S\":\"",
               {
                 "Fn::GetAtt": [
                   "ServiceNlbD3DB596A",

@@ -281,6 +281,7 @@ It needs only `python3` and `botocore` (installed with `awscurl`). The page poll
 │   └── Dockerfile
 ├── service-api/                      REST entrypoint (Python Lambda)
 │   ├── handler.py                    services and load tests, a CloudFormation stack each
+│   ├── status.py                     a service's status, following its stack's
 │   ├── graph.py                      GET /graph: per-task request counters
 │   ├── replicas.py                   GET /services/{name}/replicas: the edge proxy's view of a service
 │   ├── metrics.py                    GET /services/{name}/metrics[/{target}]: Envoy's stats as time series

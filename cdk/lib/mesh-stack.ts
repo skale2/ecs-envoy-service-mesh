@@ -71,11 +71,14 @@ export class ServiceMeshStack extends cdk.Stack {
     // No dependency declarations: the mesh is fully connected, so every
     // service can reach every other one by hostname. See the transformer.
     for (const serviceName of ['predict', 'features']) {
-      new MeshService(this, serviceName, {
+      const service = new MeshService(this, serviceName, {
         mesh: mesh.ref,
         serviceName,
         appImage: images.demo,
       });
+      // Its registry entry calls the writer, so the writer's permissions
+      // must be in place first.
+      service.node.findChild('RegistryEntry').node.addDependency(mesh.registryWriter);
     }
 
     // -------------------------------------------------------

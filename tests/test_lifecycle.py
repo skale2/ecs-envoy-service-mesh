@@ -1,0 +1,291 @@
+"""A service's registry row through its whole life: the API writes it, the
+stack's registry entry makes it READY, status.py follows the stack, and the
+transformer routes only what is ready."""
+import json
+import os
+import sys
+import types
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError
+from moto import mock_dynamodb
+
+HERE = os.path.dirname(__file__)
+for var in ("SERVICE_TEMPLATE_URL", "NLB_SERVICE_TEMPLATE_URL", "ALB_SERVICE_TEMPLATE_URL", "LOAD_TEMPLATE_URL",
+            "DEMO_IMAGE", "LOAD_IMAGE", "CLUSTER", "MESH_DOMAIN", "S3_BUCKET", "CLOUDMAP_NAMESPACE_ID", "AWS_REGION"):
+    os.environ.setdefault(var, "test")
+os.environ["REGISTRY_TABLE"] = "registry"
+os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
+for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+    os.environ.setdefault(k, "testing")
+sys.path.insert(0, os.path.join(HERE, "..", "service-api"))
+sys.path.insert(0, os.path.join(HERE, "..", "xds-transformer"))
+import handler  # noqa: E402
+import status  # noqa: E402
+import transformer  # noqa: E402
+import aws_io  # noqa: E402
+
+STACK_ID = "arn:aws:cloudformation:us-west-2:123456789012:stack/mesh-svc-mx-a/1111"
+OTHER_ID = "arn:aws:cloudformation:us-west-2:123456789012:stack/mesh-svc-mx-a/2222"
+
+
+class FakeCfn:
+    """The CloudFormation calls the API and status.py make, on a dict of stacks."""
+    exceptions = types.SimpleNamespace(AlreadyExistsException=type("AlreadyExists", (Exception,), {}),
+                                       ClientError=ClientError)
+
+    def __init__(self):
+        self.stacks, self.events, self.calls = {}, {}, []
+
+    def create_stack(self, StackName, TemplateURL, Parameters, OnFailure):
+        if StackName in self.stacks:
+            raise self.exceptions.AlreadyExistsException()
+        self.calls.append(("create", StackName, {p["ParameterKey"]: p["ParameterValue"] for p in Parameters}))
+        self.stacks[StackName] = {"StackName": StackName, "StackId": STACK_ID, "StackStatus": "CREATE_IN_PROGRESS",
+                                  "Parameters": [{"ParameterKey": p["ParameterKey"], "ParameterValue": p["ParameterValue"]}
+                                                 for p in Parameters]}
+        return {"StackId": STACK_ID}
+
+    def update_stack(self, StackName, TemplateURL, Parameters):
+        stack = self.stacks[StackName]
+        if stack["StackStatus"].endswith("_IN_PROGRESS"):
+            raise ClientError({"Error": {"Code": "ValidationError",
+                                         "Message": f"Stack is in {stack['StackStatus']} state and can not be updated."}},
+                              "UpdateStack")
+        old = {p["ParameterKey"]: p["ParameterValue"] for p in stack["Parameters"]}
+        new = {p["ParameterKey"]: old[p["ParameterKey"]] if p.get("UsePreviousValue") else p["ParameterValue"]
+               for p in Parameters}
+        self.calls.append(("update", StackName, {p["ParameterKey"]: p.get("ParameterValue", "<previous>")
+                                                 for p in Parameters}))
+        stack["Parameters"] = [{"ParameterKey": k, "ParameterValue": v} for k, v in new.items()]
+        stack["StackStatus"] = "UPDATE_IN_PROGRESS"
+
+    def describe_stacks(self, StackName):
+        found = [s for s in self.stacks.values() if StackName in (s["StackName"], s["StackId"])]
+        if not found:
+            raise ClientError({"Error": {"Code": "ValidationError", "Message": "does not exist"}}, "DescribeStacks")
+        return {"Stacks": found}
+
+    def get_template_summary(self, TemplateURL):
+        return {"Parameters": [{"ParameterKey": k} for k in ("ServiceName", "ImageUri", "AppPort", "DesiredCount",
+                                                              "Revision", "MeshclusterName")]}
+
+    def get_paginator(self, op):
+        assert op == "describe_stack_events"
+        return types.SimpleNamespace(paginate=lambda StackName: [{"StackEvents": self.events.get(StackName, [])}])
+
+
+@pytest.fixture
+def mesh(monkeypatch):
+    with mock_dynamodb():
+        ddb = boto3.client("dynamodb")
+        ddb.create_table(TableName="registry", KeySchema=[{"AttributeName": "name", "KeyType": "HASH"}],
+                         AttributeDefinitions=[{"AttributeName": "name", "AttributeType": "S"}],
+                         BillingMode="PAY_PER_REQUEST")
+        cfn = FakeCfn()
+        for module in (handler, status):
+            monkeypatch.setattr(module, "ddb", ddb)
+            monkeypatch.setattr(module, "cfn", cfn)
+        for module in (handler, status, transformer):
+            monkeypatch.setattr(module, "REGISTRY_TABLE", "registry")
+        monkeypatch.setattr(handler, "_task_counts", lambda names: {})
+        monkeypatch.setattr(aws_io, "dynamodb", ddb)
+        yield types.SimpleNamespace(ddb=ddb, cfn=cfn)
+
+
+def row(mesh, name="mx-a"):
+    item = mesh.ddb.get_item(TableName="registry", Key={"name": {"S": name}}).get("Item")
+    return item and {k: list(v.values())[0] for k, v in item.items()}
+
+
+def api(method, path, body=None, name="mx-a"):
+    resource = "/services/{name}" if path == "one" else "/services"
+    resp = handler.handler({"httpMethod": method, "resource": resource, "pathParameters": {"name": name},
+                            "body": json.dumps(body or {}),
+                            "requestContext": {"identity": {"userArn": "arn:aws:iam::123456789012:user/tester"}}}, None)
+    return resp["statusCode"], json.loads(resp["body"])
+
+
+def stack_says(mesh, stack_status, events=()):
+    """The stack moves to `stack_status`, and CloudFormation tells EventBridge."""
+    mesh.cfn.stacks["mesh-svc-mx-a"]["StackStatus"] = stack_status
+    mesh.cfn.events[STACK_ID] = list(events)
+    status.handler({"detail": {"stack-id": STACK_ID, "status-details": {"status": stack_status}}}, None)
+
+
+def registry_entry_runs(mesh, proxy="envoy", address=None):
+    """The stack's last resource: the registry entry's UpdateItem, exactly as
+    the synthesized template has CloudFormation make it."""
+    template = {"envoy": "service-template.json", "nlb": "nlb-service-template.json"}[proxy]
+    resources = json.load(open(os.path.join(HERE, "..", "service-api", template)))["Resources"]
+    update = next(r for r in resources.values() if r["Type"] == "Custom::MeshRegistryEntry")["Properties"]["Update"]
+    params = {p["ParameterKey"]: p["ParameterValue"] for p in mesh.cfn.stacks["mesh-svc-mx-a"]["Parameters"]}
+    refs = {"MeshregistryTable": "registry", **params}
+
+    def resolve(x):
+        if isinstance(x, dict) and "Fn::Join" in x:
+            return x["Fn::Join"][0].join(resolve(p) for p in x["Fn::Join"][1])
+        if isinstance(x, dict) and "Ref" in x:
+            return refs[x["Ref"]]
+        if isinstance(x, dict) and "Fn::GetAtt" in x:
+            return address
+        return x
+    call = json.loads(resolve(update))
+    assert call["action"] == "updateItem"
+    mesh.ddb.update_item(**call["parameters"])
+
+
+def routed(mesh):
+    """The services the transformer would write config for."""
+    return sorted(n for n, s in aws_io.read_registry("registry").items() if transformer.routable(s))
+
+
+# --------------------------------------------------------------------------- the API
+
+def test_a_create_is_listed_creating_at_once_and_ready_when_its_stack_finishes(mesh):
+    assert api("POST", "one", {"tasks": 2}) == (202, {"name": "mx-a", "hostname": "mx-a.test", "proxy": "envoy",
+                                                     "status": "CREATING"})
+    r = row(mesh)
+    assert (r["status"], r["tasks"], r["image"], r["proxy"], r["stackId"]) == ("CREATING", "2", "demo", "envoy", STACK_ID)
+    assert r["by"] == "arn:aws:iam::123456789012:user/tester" and r["requestedAt"].endswith("Z")
+    assert mesh.cfn.calls[0][2]["Revision"]
+    assert api("GET", "one")[1]["status"] == "CREATING" and routed(mesh) == []
+
+    stack_says(mesh, "CREATE_IN_PROGRESS")
+    assert row(mesh)["status"] == "CREATING"
+    registry_entry_runs(mesh)
+    assert row(mesh)["status"] == "READY" and routed(mesh) == ["mx-a"]
+    stack_says(mesh, "CREATE_COMPLETE")
+    assert api("GET", "one")[1]["status"] == "READY"
+
+
+def test_a_failed_create_is_failed_with_its_reason_and_never_routed(mesh):
+    api("POST", "one", {"image": "not an image"})
+    stack_says(mesh, "CREATE_FAILED", events=[
+        {"ResourceType": "AWS::CloudFormation::Stack", "LogicalResourceId": "mesh-svc-mx-a", "ResourceStatus": "CREATE_FAILED",
+         "ResourceStatusReason": "The following resource(s) failed to create: [ServiceTaskDef]."},
+        {"ResourceType": "AWS::ECS::TaskDefinition", "LogicalResourceId": "ServiceTaskDef", "ResourceStatus": "CREATE_FAILED",
+         "ResourceStatusReason": "Invalid request provided: Container.image repository should not be null or empty."},
+        {"ResourceType": "AWS::CloudFormation::Stack", "LogicalResourceId": "mesh-svc-mx-a",
+         "ResourceStatus": "CREATE_IN_PROGRESS", "ResourceStatusReason": "User Initiated"},
+    ])
+    code, body = api("GET", "one")
+    assert (code, body["status"]) == (200, "FAILED")
+    assert body["reason"] == "ServiceTaskDef: Invalid request provided: Container.image repository should not be null or empty."
+    assert routed(mesh) == []
+
+
+def test_when_create_stack_fails_the_row_goes_too(mesh, monkeypatch):
+    def refuse(**kw):
+        raise ClientError({"Error": {"Code": "ValidationError", "Message": "bad"}}, "CreateStack")
+    monkeypatch.setattr(mesh.cfn, "create_stack", refuse)
+    with pytest.raises(ClientError):
+        api("POST", "one")
+    assert row(mesh) is None
+
+
+def test_a_stack_still_being_deleted_is_a_409_and_leaves_no_row(mesh):
+    mesh.cfn.stacks["mesh-svc-mx-a"] = {"StackName": "mesh-svc-mx-a", "StackId": OTHER_ID,
+                                        "StackStatus": "DELETE_IN_PROGRESS", "Parameters": []}
+    assert api("POST", "one")[0] == 409 and row(mesh) is None
+
+
+def ready_service(mesh, **body):
+    api("POST", "one", body)
+    stack_says(mesh, "CREATE_IN_PROGRESS")
+    registry_entry_runs(mesh)
+    stack_says(mesh, "CREATE_COMPLETE")
+
+
+def test_a_post_on_an_existing_name_updates_it(mesh):
+    ready_service(mesh, tasks=1)
+    code, body = api("POST", "one", {"tasks": 3, "image": "perf"})
+    assert (code, body) == (202, {"name": "mx-a", "image": "test", "tasks": 3, "status": "UPDATING"})
+    params = mesh.cfn.calls[-1][2]
+    assert (params["DesiredCount"], params["ImageUri"], params["AppPort"]) == ("3", "test", "<previous>")
+    assert params["Revision"] != mesh.cfn.calls[0][2]["Revision"]
+    assert (row(mesh)["status"], row(mesh)["tasks"]) == ("UPDATING", "3") and routed(mesh) == ["mx-a"]
+
+    stack_says(mesh, "UPDATE_IN_PROGRESS")
+    registry_entry_runs(mesh)
+    assert row(mesh)["status"] == "READY"
+    # The update-in-progress event, delivered late, finds the change already reported.
+    stack_says(mesh, "UPDATE_IN_PROGRESS")
+    assert row(mesh)["status"] == "READY"
+    stack_says(mesh, "UPDATE_COMPLETE")
+    assert row(mesh)["status"] == "READY"
+
+
+def test_a_post_that_changes_the_proxy_is_refused(mesh):
+    ready_service(mesh)
+    assert api("POST", "one", {"proxy": "nlb"})[0] == 409
+    assert api("POST", "one", {})[1]["status"] == "UNCHANGED"
+
+
+def test_scaling_is_updating_then_ready(mesh):
+    ready_service(mesh)
+    assert api("PATCH", "one", {"tasks": 4}) == (202, {"name": "mx-a", "tasks": 4, "status": "UPDATING"})
+    assert mesh.cfn.calls[-1][2]["DesiredCount"] == "4"
+    assert api("PATCH", "one", {"tasks": 5})[0] == 409  # its stack is still updating
+    stack_says(mesh, "UPDATE_IN_PROGRESS")
+    registry_entry_runs(mesh)
+    stack_says(mesh, "UPDATE_COMPLETE")
+    assert api("GET", "one")[1]["status"] == "READY"
+
+
+def test_an_update_that_rolls_back_is_still_ready_and_says_why(mesh):
+    ready_service(mesh)
+    api("PATCH", "one", {"tasks": 4})
+    stack_says(mesh, "UPDATE_ROLLBACK_IN_PROGRESS")
+    assert row(mesh)["status"] == "UPDATING" and routed(mesh) == ["mx-a"]
+    stack_says(mesh, "UPDATE_ROLLBACK_COMPLETE", events=[
+        {"ResourceType": "AWS::ECS::Service", "LogicalResourceId": "Service", "ResourceStatus": "UPDATE_FAILED",
+         "ResourceStatusReason": "tasks failed to start"},
+        {"ResourceType": "AWS::CloudFormation::Stack", "LogicalResourceId": "mesh-svc-mx-a",
+         "ResourceStatus": "UPDATE_IN_PROGRESS", "ResourceStatusReason": "User Initiated"}])
+    body = api("GET", "one")[1]
+    assert body["status"] == "READY" and body["reason"] == "the last change failed: Service: tasks failed to start"
+    assert routed(mesh) == ["mx-a"]
+
+
+def test_a_delete_is_deleting_then_gone(mesh):
+    ready_service(mesh)
+    stack_says(mesh, "DELETE_IN_PROGRESS")
+    assert row(mesh)["status"] == "DELETING" and routed(mesh) == []
+    stack_says(mesh, "DELETE_COMPLETE")
+    assert row(mesh) is None and api("GET", "one")[0] == 404
+
+
+def test_an_old_stack_s_late_delete_leaves_a_new_service_of_the_same_name(mesh):
+    ready_service(mesh)
+    mesh.cfn.stacks["old"] = {"StackName": "mesh-svc-mx-a-old", "StackId": OTHER_ID, "StackStatus": "DELETE_COMPLETE",
+                              "Parameters": []}
+    status.handler({"detail": {"stack-id": OTHER_ID, "status-details": {"status": "DELETE_COMPLETE"}}}, None)
+    assert row(mesh)["status"] == "READY"
+
+
+def test_another_stack_is_ignored_and_a_row_from_before_statuses_is_ready(mesh):
+    status.handler({"detail": {"stack-id": "arn:aws:cloudformation:us-west-2:1:stack/mesh-load-x/1",
+                               "status-details": {"status": "CREATE_FAILED"}}}, None)
+    mesh.ddb.put_item(TableName="registry", Item={"name": {"S": "old"}, "port": {"N": "8080"}})
+    assert api("GET", "one", name="old")[1]["status"] == "READY" and routed(mesh) == ["old"]
+
+
+# --------------------------------------------------------------------------- routing
+
+@pytest.mark.parametrize("status_, routed_", [("CREATING", False), ("FAILED", False), ("DELETING", False),
+                                              ("READY", True), ("UPDATING", True)])
+def test_only_ready_and_updating_services_are_routed(status_, routed_):
+    assert transformer.routable({"status": status_, "port": 8080, "proxy": "envoy", "address": None}) is routed_
+
+
+def test_a_load_balanced_service_without_its_address_gets_no_cluster(mesh, monkeypatch):
+    mesh.ddb.put_item(TableName="registry", Item={"name": {"S": "lb"}, "port": {"N": "8080"}, "proxy": {"S": "nlb"},
+                                                  "status": {"S": "READY"}})
+    mesh.ddb.put_item(TableName="registry", Item={"name": {"S": "lb2"}, "port": {"N": "8080"}, "proxy": {"S": "nlb"},
+                                                  "status": {"S": "READY"}, "address": {"S": "lb2.elb.example"}})
+    written = {}
+    monkeypatch.setattr(transformer, "generate_and_upload", lambda services: written.update(services))
+    transformer.handler({}, None)
+    assert sorted(written) == ["lb2"]

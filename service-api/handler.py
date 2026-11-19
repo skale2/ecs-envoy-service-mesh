@@ -4,9 +4,9 @@ REST entrypoint for the mesh. Services and load tests are each one
 CloudFormation stack, created from templates synthesized at build time; this
 Lambda never runs CDK.
 
-  POST   /services/{name}           {image?, port?, tasks?, proxy?}
-  GET    /services
-  GET    /services/{name}           404 until the service is routable
+  POST   /services/{name}           {image?, port?, tasks?, proxy?}  create, or update
+  GET    /services                  every service and its status
+  GET    /services/{name}           404 if there is no such service
   PATCH  /services/{name}           {tasks}
   DELETE /services/{name}
   POST   /services/{name}/execute   {command, task?}
@@ -27,15 +27,19 @@ service ends the request's path, in the sample app. `task` on execute is a
 task ID (the last segment of its ARN) to run the command on, and the response
 names the task that ran it.
 
-Services are read from the registry table, which each service's own stack
-writes (Custom::MeshRegistryEntry), so nothing here can fall out of step with
-CloudFormation.
+A service's row in the registry table carries its status. POST writes it,
+CREATING, before it starts the stack; the stack's registry entry
+(Custom::MeshRegistryEntry) makes it READY at the end of every create and
+update; and status.py follows the stack through UPDATING, FAILED and
+DELETING, and removes the row once the stack is gone. The mesh routes READY
+and UPDATING services only.
 """
 import json
 import math
 import os
 import re
 import time
+import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -98,7 +102,7 @@ def _int(body, key, default, lo, hi):
 
 
 def _create_stack(stack_name, template_url, **params):
-    """CreateStack; False if the stack already exists.
+    """CreateStack; its stack ID, or None if the stack already exists.
 
     This is also the duplicate check: stack names are unique per account, so
     two simultaneous creates of one name cannot both win. Failed stacks are
@@ -106,15 +110,14 @@ def _create_stack(stack_name, template_url, **params):
     service or load test cleans them up.
     """
     try:
-        cfn.create_stack(
+        return cfn.create_stack(
             StackName=stack_name,
             TemplateURL=template_url,
             Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()],
             OnFailure="DO_NOTHING",
-        )
+        )["StackId"]
     except cfn.exceptions.AlreadyExistsException:
-        return False
-    return True
+        return None
 
 
 def _stack(stack_name):
@@ -130,14 +133,18 @@ def _registry_row(name):
 
 def _service(item, counts):
     name = item["name"]["S"]
-    return {
+    service = {
         "name": name,
         "port": int(item["port"]["N"]),
         "hostname": f"{name}.{MESH_DOMAIN}",
         "proxy": _proxy(item),
-        "status": "READY",
+        # Rows written before services had a status were all ready.
+        "status": item.get("status", {}).get("S", "READY"),
         "tasks": counts.get(name),
     }
+    if "reason" in item:
+        service["reason"] = item["reason"]["S"]
+    return service
 
 
 def _proxy(item):
@@ -171,41 +178,93 @@ def _task_counts(names):
 # Services
 # ---------------------------------------------------------------------------
 
-def create_service(name, body):
+def _revision():
+    """A new value for the stack's Revision parameter, which changes the stack's
+    registry entry, so it runs, and reports READY, at the end of every change."""
+    return uuid.uuid4().hex[:12]
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def create_service(name, body, by):
+    """Create a service, or update it if one of that name exists.
+
+    The row goes in first, CREATING, so the service is listed from the moment
+    it is asked for, and its condition is the duplicate check: of two creates
+    of one name, one writes the row and the other becomes an update.
+    """
     if not NAME_RE.match(name):
         raise BadRequest("name must match [a-z][a-z0-9-]{1,30}")
     if name.endswith("-load"):
         raise BadRequest("names ending in -load are reserved for load tests")
-    image = body.get("image") or "demo"
     proxy = body.get("proxy") or "envoy"
     if proxy not in PROXIES:
         raise BadRequest(f"proxy must be one of {', '.join(PROXIES)}")
-    created = _create_stack(
-        f"mesh-svc-{name}", _template(proxy),
-        ServiceName=name,
-        ImageUri=NAMED_IMAGES.get(image, image),
-        AppPort=_int(body, "port", DEFAULT_PORT, 1, 65535),
-        DesiredCount=_int(body, "tasks", 1, 1, MAX_TASKS),
-    )
-    if not created:
-        return _resp(409, {"error": f"service '{name}' already exists"})
+    image = body.get("image") or "demo"
+    port = _int(body, "port", DEFAULT_PORT, 1, 65535)
+    tasks = _int(body, "tasks", 1, 1, MAX_TASKS)
+    at = _now()
+    try:
+        ddb.put_item(
+            TableName=REGISTRY_TABLE,
+            Item={"name": {"S": name}, "status": {"S": "CREATING"}, "proxy": {"S": proxy},
+                  "image": {"S": image}, "tasks": {"N": str(tasks)}, "port": {"N": str(port)},
+                  "requestedAt": {"S": at}, "by": {"S": by}},
+            ConditionExpression="attribute_not_exists(#name)",
+            ExpressionAttributeNames={"#name": "name"},
+        )
+    except ddb.exceptions.ConditionalCheckFailedException:
+        return update_service(name, body)
+
+    try:
+        stack_id = _create_stack(
+            f"mesh-svc-{name}", _template(proxy),
+            ServiceName=name, ImageUri=NAMED_IMAGES.get(image, image),
+            AppPort=port, DesiredCount=tasks, Revision=_revision(),
+        )
+    except Exception:
+        _forget(name, at)
+        raise
+    if not stack_id:
+        # A stack of this name with no row: one still being deleted.
+        _forget(name, at)
+        return _resp(409, {"error": f"service '{name}' is still being deleted; try again once it is gone"})
+    ddb.update_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}, UpdateExpression="SET #stackId = :id",
+                    ExpressionAttributeNames={"#stackId": "stackId"}, ExpressionAttributeValues={":id": {"S": stack_id}})
     return _resp(202, {"name": name, "hostname": f"{name}.{MESH_DOMAIN}", "proxy": proxy, "status": "CREATING"})
 
 
-def get_service(name):
-    """One GetItem, plus the service's task counts from ECS.
+def _forget(name, at):
+    """Remove the row this request wrote, if it is still that row."""
+    ddb.delete_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}, ConditionExpression="#at = :at",
+                    ExpressionAttributeNames={"#at": "requestedAt"}, ExpressionAttributeValues={":at": {"S": at}})
 
-    The registry row is the service's last resource to be created, so the row
-    existing *is* the readiness signal: present means routable, absent means
-    still building or failed. That makes the client contract "poll until
-    200", and keeps this a key lookup however many services exist.
-    """
+
+def update_service(name, body):
+    """POST on an existing name: change its image, port or tasks, whichever
+    the body gives. Its proxy is what kind of service it is, so that stays."""
+    row = _registry_row(name)
+    if body.get("proxy") and body["proxy"] != _proxy(row):
+        return _resp(409, {"error": f"service '{name}' runs with proxy {_proxy(row)}; "
+                                    "delete it first to change its proxy"})
+    changes = {}
+    if "image" in body:
+        changes["ImageUri"] = NAMED_IMAGES.get(body["image"], body["image"])
+    if "port" in body:
+        changes["AppPort"] = _int(body, "port", None, 1, 65535)
+    if "tasks" in body:
+        changes["DesiredCount"] = _int(body, "tasks", None, 1, MAX_TASKS)
+    return _update_stack(name, row, changes)
+
+
+def get_service(name):
+    """One GetItem, plus the service's task counts from ECS. The row exists
+    from the moment the service is asked for, so 404 means there is none."""
     item = _registry_row(name)
     if not item:
-        return _resp(404, {
-            "error": f"service '{name}' is not in the mesh",
-            "detail": f"still creating, or the create failed; see stack mesh-svc-{name}",
-        })
+        return _resp(404, {"error": f"service '{name}' is not in the mesh"})
     return _resp(200, _service(item, _task_counts([name])))
 
 
@@ -218,35 +277,60 @@ def list_services():
 
 
 def scale_service(name, body):
-    """Change how many tasks a service runs, in place.
-
-    An update of the service's own stack onto the current template, so
-    CloudFormation stays the one record of what a service is. If the new tasks
-    don't fit on the fleet, the capacity provider adds instances.
-    """
-    stack = _stack(f"mesh-svc-{name}")
-    if not stack:
-        return _resp(404, {"error": f"service '{name}' is not managed by this API"})
+    """Change how many tasks a service runs, in place. If the new tasks don't
+    fit on the fleet, the capacity provider adds instances."""
     row = _registry_row(name)
     if not row:
-        return _resp(409, {"error": f"service '{name}' is still being created; try again once it is ready"})
-    tasks = _int(body, "tasks", None, 1, MAX_TASKS)
+        return _resp(404, {"error": f"service '{name}' is not in the mesh"})
+    return _update_stack(name, row, {"DesiredCount": _int(body, "tasks", None, 1, MAX_TASKS)})
+
+
+_ROW_FIELD = {"ImageUri": ("image", "S"), "AppPort": ("port", "N"), "DesiredCount": ("tasks", "N")}
+
+
+def _update_stack(name, row, changes):
+    """Update the service's own stack onto the current template with `changes`,
+    so CloudFormation stays the one record of what a service is, and mark it
+    UPDATING. Its registry entry makes it READY again at the end."""
+    stack = _stack(f"mesh-svc-{name}")
+    if not stack:
+        # Declared in CDK: its resources live in the mesh stack, out of reach.
+        return _resp(409, {"error": f"service '{name}' is not managed by this API"})
+    current = {p["ParameterKey"]: p.get("ParameterValue") for p in stack["Parameters"]}
+    if all(current.get(k) == str(v) for k, v in changes.items()):
+        return _resp(200, {"name": name, "status": "UNCHANGED"})
     template = _template(_proxy(row))
     # Only parameters the current template still declares can be carried over.
-    current = {p["ParameterKey"] for p in cfn.get_template_summary(TemplateURL=template)["Parameters"]}
-    params = [{"ParameterKey": p["ParameterKey"], "UsePreviousValue": True}
-              for p in stack["Parameters"] if p["ParameterKey"] in current and p["ParameterKey"] != "DesiredCount"]
+    declared = {p["ParameterKey"] for p in cfn.get_template_summary(TemplateURL=template)["Parameters"]}
+    revision = _revision()
+    new = {**changes, "Revision": revision}
+    params = [{"ParameterKey": k, "UsePreviousValue": True} for k in current if k in declared and k not in new]
+    params += [{"ParameterKey": k, "ParameterValue": str(v)} for k, v in new.items()]
     try:
-        cfn.update_stack(StackName=stack["StackName"], TemplateURL=template,
-                         Parameters=params + [{"ParameterKey": "DesiredCount", "ParameterValue": str(tasks)}])
+        cfn.update_stack(StackName=stack["StackName"], TemplateURL=template, Parameters=params)
     except cfn.exceptions.ClientError as e:
         message = e.response["Error"]["Message"]
-        if "No updates are to be performed" in message:
-            return _resp(200, {"name": name, "tasks": tasks, "status": "UNCHANGED"})
-        if "IN_PROGRESS" in message:
-            return _resp(409, {"error": f"service '{name}' is already changing; try again once it settles"})
+        if "IN_PROGRESS" in message or "can not be updated" in message:
+            return _resp(409, {"error": f"service '{name}' can't change now ({stack['StackStatus']}); "
+                                        "try again once it is READY"})
         raise
-    return _resp(202, {"name": name, "tasks": tasks, "status": "SCALING"})
+    fields = {_ROW_FIELD[k]: str(v) for k, v in changes.items()}
+    try:
+        # Unless its registry entry has already reported this very change.
+        ddb.update_item(
+            TableName=REGISTRY_TABLE, Key={"name": {"S": name}},
+            UpdateExpression="SET #status = :updating, #at = :at"
+                             + "".join(f", #{f} = :{f}" for (f, _) in fields) + " REMOVE #reason",
+            ConditionExpression="attribute_exists(#name) AND (attribute_not_exists(#rev) OR #rev <> :rev)",
+            ExpressionAttributeNames={"#status": "status", "#at": "requestedAt", "#reason": "reason",
+                                      "#name": "name", "#rev": "revision", **{f"#{f}": f for (f, _) in fields}},
+            ExpressionAttributeValues={":updating": {"S": "UPDATING"}, ":at": {"S": _now()}, ":rev": {"S": revision},
+                                       **{f":{f}": {t: v} for (f, t), v in fields.items()}},
+        )
+    except ddb.exceptions.ConditionalCheckFailedException:
+        pass
+    summary = {f: (int(v) if t == "N" else v) for (f, t), v in fields.items()}
+    return _resp(202, {"name": name, **summary, "status": "UPDATING"})
 
 
 def delete_service(name):
@@ -539,16 +623,16 @@ def delete_load(target):
 # ---------------------------------------------------------------------------
 
 ROUTES = {
-    ("POST", "/services/{name}"): lambda p, b: create_service(p["name"], b),
-    ("GET", "/services"): lambda p, b: list_services(),
-    ("GET", "/services/{name}"): lambda p, b: get_service(p["name"]),
-    ("PATCH", "/services/{name}"): lambda p, b: scale_service(p["name"], b),
-    ("DELETE", "/services/{name}"): lambda p, b: delete_service(p["name"]),
-    ("POST", "/services/{name}/execute"): lambda p, b: execute_command(p["name"], b.get("command"), b.get("task")),
-    ("POST", "/load/{target}"): lambda p, b: create_load(p["target"], b),
-    ("GET", "/load"): lambda p, b: list_loads(),
-    ("GET", "/load/{target}"): lambda p, b: get_load(p["target"]),
-    ("DELETE", "/load/{target}"): lambda p, b: delete_load(p["target"]),
+    ("POST", "/services/{name}"): lambda p, b, by: create_service(p["name"], b, by),
+    ("GET", "/services"): lambda p, b, by: list_services(),
+    ("GET", "/services/{name}"): lambda p, b, by: get_service(p["name"]),
+    ("PATCH", "/services/{name}"): lambda p, b, by: scale_service(p["name"], b),
+    ("DELETE", "/services/{name}"): lambda p, b, by: delete_service(p["name"]),
+    ("POST", "/services/{name}/execute"): lambda p, b, by: execute_command(p["name"], b.get("command"), b.get("task")),
+    ("POST", "/load/{target}"): lambda p, b, by: create_load(p["target"], b),
+    ("GET", "/load"): lambda p, b, by: list_loads(),
+    ("GET", "/load/{target}"): lambda p, b, by: get_load(p["target"]),
+    ("DELETE", "/load/{target}"): lambda p, b, by: delete_load(p["target"]),
 }
 
 
@@ -560,7 +644,9 @@ def handler(event, context):
         body = json.loads(event.get("body") or "{}")
         if not isinstance(body, dict):
             raise BadRequest("request body must be a JSON object")
-        return route(event.get("pathParameters") or {}, body)
+        # API Gateway has checked the caller's SigV4 signature: this is who they are.
+        by = ((event.get("requestContext") or {}).get("identity") or {}).get("userArn") or "unknown"
+        return route(event.get("pathParameters") or {}, body, by)
     except json.JSONDecodeError:
         return _resp(400, {"error": "request body must be JSON"})
     except BadRequest as e:

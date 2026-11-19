@@ -51,6 +51,12 @@ export class ServiceStack extends cdk.Stack {
       type: 'Number', default: 1, minValue: 0, maxValue: 200,
     });
 
+    // A new value from the API with every create and update, so the stack's
+    // registry entry runs, and reports READY, at the end of each.
+    const revision = new cdk.CfnParameter(this, 'Revision', {
+      type: 'String', default: 'none', description: 'The change this deploy makes',
+    });
+
     new MeshService(this, 'Service', {
       mesh,
       serviceName: serviceName.valueAsString,
@@ -58,6 +64,7 @@ export class ServiceStack extends cdk.Stack {
       appPort: appPort.valueAsNumber,
       desiredCount: desiredCount.valueAsNumber,
       proxy: props?.proxy,
+      revision: revision.valueAsString,
     });
 
     new cdk.CfnOutput(this, 'ServiceHostname', {

@@ -32,6 +32,8 @@ export interface MeshServiceProps {
   appEnvironment?: Record<string, string>;
   /** Whether other services can call this one. A load generator can't. Default true. */
   routable?: boolean;
+  /** The change this deploy makes, recorded on the service's registry row. */
+  revision?: string;
   /**
    * 'envoy', the default, gives every task an Envoy sidecar. 'nlb' and 'alb'
    * run the app alone behind a load balancer of its own, the conventional
@@ -125,6 +127,7 @@ export class MeshService extends Construct {
         serviceName: name,
         port: cdk.Tokenization.stringifyNumber(appPort),
         attributes: frontDoor && { proxy, address: frontDoor.dnsName },
+        revision: props.revision,
       });
       entry.resource.addDependency(service);
       // It lives and dies with the service. A load generator, which nothing

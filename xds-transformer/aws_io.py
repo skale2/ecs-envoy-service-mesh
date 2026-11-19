@@ -18,12 +18,15 @@ POOL_SIZE = 32
 
 
 def read_registry(table):
-    """{service: {"port": int, "address": its NLB's DNS name or None}}."""
+    """{service: {"port", "address": its load balancer's DNS name or None, "proxy", "status"}}."""
     services = {}
     for item in paginate(dynamodb, "scan", "Items", TableName=table):
         services[item["name"]["S"]] = {
-            "port": int(item["port"]["N"]),
+            "port": int(item["port"]["N"]) if "port" in item else None,
             "address": item.get("address", {}).get("S"),
+            "proxy": item.get("proxy", {}).get("S", "envoy"),
+            # Rows written before services had a status were all ready.
+            "status": item.get("status", {}).get("S", "READY"),
         }
     return services
 
