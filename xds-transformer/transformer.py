@@ -34,7 +34,7 @@ def handler(event, context):
     land here, and the event is never read: deriving everything makes the
     function idempotent, so a missed event costs only latency.
     """
-    services = {name: s for name, s in aws_io.read_registry(REGISTRY_TABLE).items() if routable(s)}
+    services = {name: s for name, s in aws_io.read_registry(REGISTRY_TABLE).items() if routable(s) or starting(s)}
     generate_and_upload(services)
     return {"statusCode": 200, "body": f"generated config for {len(services)} services"}
 
@@ -43,9 +43,16 @@ def routable(service):
     """Whether callers can be sent to a service: its stack has made it READY,
     or it is UPDATING and still serving, and its row holds what a route needs,
     a port, and an address if a load balancer fronts it. A service that is
-    CREATING, FAILED or DELETING is left out."""
+    FAILED or DELETING is left out; one that is CREATING, see starting."""
     return (service["status"] in ("READY", "UPDATING") and service["port"] is not None
             and (service["proxy"] == "envoy" or service["address"] is not None))
+
+
+def starting(service):
+    """Whether a service is still being created, behind its own sidecars: it
+    is routed once Cloud Map lists one of its tasks, without waiting for its
+    stack to finish."""
+    return service["status"] == "CREATING" and service["port"] is not None and service["proxy"] == "envoy"
 
 
 def generate_and_upload(services):
@@ -58,6 +65,8 @@ def generate_and_upload(services):
     balanced = load_balancer_addresses(services)
     mesh_services = [name for name in names if name not in balanced]
     endpoints = aws_io.discover_endpoints(NAMESPACE_ID, mesh_services, CLUSTER)
+    names = [name for name in names if not starting(services[name]) or endpoints[name]]
+    endpoints = {name: tasks for name, tasks in endpoints.items() if name in names}
 
     files = [
         ("mesh/eds.yaml", build_endpoints_config(endpoints, REGION)),

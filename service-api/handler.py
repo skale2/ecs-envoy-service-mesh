@@ -147,13 +147,26 @@ def _service(item, counts):
         "port": int(item["port"]["N"]) if "port" in item else None,
         "hostname": f"{name}.{MESH_DOMAIN}",
         "proxy": _proxy(item),
-        # A row without a status is READY: older templates write none.
-        "status": item.get("status", {}).get("S", "READY"),
+        "status": _status(item, counts),
         "tasks": counts.get(name),
     }
     if "reason" in item:
         service["reason"] = item["reason"]["S"]
     return service
+
+
+def _status(item, counts):
+    """The row's status, except that a mesh service still being created is
+    READY once ECS runs one of its tasks: ECS lists a task in Cloud Map before
+    it is RUNNING, and the transformer routes a starting service once Cloud Map
+    lists a task of it. Its stack finishes ~40 s later; if it rolls back
+    instead, status.py makes the row FAILED."""
+    # A row without a status is READY: older templates write none.
+    status = item.get("status", {}).get("S", "READY")
+    running = (counts.get(item["name"]["S"]) or {}).get("running", 0)
+    if status == "CREATING" and "port" in item and _proxy(item) == "envoy" and running >= 1:
+        return "READY"
+    return status
 
 
 def _proxy(item):
@@ -305,7 +318,8 @@ def _unchangeable(name, row):
     status = row.get("status", {}).get("S", "READY")
     reason = row.get("reason", {}).get("S")
     if status == "CREATING":
-        return _resp(409, {"error": f"service '{name}' is still being created; try again once it is READY"})
+        return _resp(409, {"error": f"service '{name}' is still being created; its stack finishes within a "
+                                    "minute of it going READY, so try again then"})
     if status == "DELETING":
         return _resp(409, {"error": f"service '{name}' is being deleted; create it again once it is gone"})
     if status == "FAILED":
@@ -660,13 +674,14 @@ def _fit(stdout):
 # Load tests
 # ---------------------------------------------------------------------------
 
-def _load_status(stack_status, has_results=False):
+def _load_status(stack_status, has_results=False, running=0):
     if stack_status.startswith("DELETE"):
         return "STOPPING"
     if "FAILED" in stack_status or "ROLLBACK" in stack_status:
         return "FAILED"
-    # Results start arriving before CloudFormation finishes waiting on ECS.
-    return "RUNNING" if has_results or stack_status.endswith("COMPLETE") else "STARTING"
+    # A generator sends from the moment it runs, well before CloudFormation
+    # finishes waiting on ECS.
+    return "RUNNING" if has_results or running >= 1 or stack_status.endswith("COMPLETE") else "STARTING"
 
 
 def _load_plan(tps, delay_ms, payload_bytes):
@@ -781,7 +796,7 @@ def create_load(target, body):
     row = _registry_row(target) if NAME_RE.match(target) else None
     if not row:
         return _resp(404, {"error": f"service '{target}' is not in the mesh"})
-    status = row.get("status", {}).get("S", "READY")
+    status = _status(row, _task_counts([target]))
     if status not in ("READY", "UPDATING") or "port" not in row:
         return _resp(409, {"error": f"service '{target}' is {status}; a load test needs it READY"})
     path = body.get("path", "/")
@@ -836,11 +851,13 @@ def get_load(target):
     if not stack:
         return _resp(404, {"error": f"no load test against '{target}'"})
     settings = _load_settings(stack)
+    counts = pool.submit(_task_counts, [f"{target}-load"])
     windows = _windows(target, stack["CreationTime"], settings["tasks"])
+    running = (counts.result().get(f"{target}-load") or {}).get("running", 0)
     return _resp(200, {
         "target": target,
         "service": f"{target}-load",
-        "status": _load_status(stack["StackStatus"], bool(windows)),
+        "status": _load_status(stack["StackStatus"], bool(windows), running),
         **settings,
         "windows": windows,
     })
