@@ -57,7 +57,8 @@ export class MeshServiceApi extends Construct {
       handler: 'handler.handler',
       code,
       timeout: cdk.Duration.seconds(30),
-      memorySize: 256,
+      // Memory buys CPU: boto3, JSON and the thread pool all run faster.
+      memorySize: 1024,
       environment: {
         SERVICE_TEMPLATE_URL: props.xdsBucket.urlForObject('service-api/service-template.json'),
         NLB_SERVICE_TEMPLATE_URL: props.xdsBucket.urlForObject('service-api/nlb-service-template.json'),
@@ -204,7 +205,7 @@ export class MeshServiceApi extends Construct {
       handler: 'graph.handler',
       code,
       timeout: cdk.Duration.seconds(10),
-      memorySize: 512,
+      memorySize: 1024,
       vpc: props.vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
       environment: {

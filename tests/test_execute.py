@@ -1,4 +1,5 @@
 """execute picks the task a command runs on, and says which one it was."""
+import copy
 import json
 import os
 import sys
@@ -45,7 +46,9 @@ class FakeEcs:
 
     def describe_tasks(self, cluster, tasks):
         assert all(handler.TASK_ID_RE.match(t.rsplit("/", 1)[-1]) for t in tasks)
-        return {"tasks": [self.tasks[t.rsplit("/", 1)[-1]] for t in tasks if t.rsplit("/", 1)[-1] in self.tasks]}
+        # Copies, as the real API returns: a cached task doesn't change with ECS.
+        return {"tasks": [copy.deepcopy(self.tasks[t.rsplit("/", 1)[-1]]) for t in tasks
+                          if t.rsplit("/", 1)[-1] in self.tasks]}
 
     def describe_container_instances(self, cluster, containerInstances):
         return {"containerInstances": [{"ec2InstanceId": "i-1"}]}
@@ -57,6 +60,8 @@ def ecs(monkeypatch):
                    task(STOPPED, "10.0.28.95", "us-west-2a", status="STOPPED"),
                    task(OTHER, "10.0.38.205", "us-west-2b", service="envoy-a"))
     monkeypatch.setattr(handler, "ecs", fake)
+    monkeypatch.setattr(handler, "_tasks", {})
+    monkeypatch.setattr(handler, "_instances", {})
     return fake
 
 
@@ -99,3 +104,84 @@ def test_every_response_says_which_task_ran_the_command(monkeypatch):
 def test_a_named_task_whose_app_is_not_ready_is_a_409(ecs):
     ecs.tasks[SECOND]["containers"][1]["runtimeId"] = None
     assert handler.execute_command("envoy-b", "hostname", SECOND)["statusCode"] == 409
+
+
+@pytest.fixture
+def ssm(monkeypatch):
+    calls = {"send": [], "get": [], "sleeps": []}
+    answers = []
+    monkeypatch.setattr(handler.time, "sleep", lambda s: calls["sleeps"].append(s))
+    monkeypatch.setattr(handler.ssm, "send_command",
+                        lambda **kw: calls["send"].append(kw) or {"Command": {"CommandId": "c"}})
+
+    def get(**kw):
+        calls["get"].append(kw)
+        answer = answers.pop(0) if answers else {"Status": "Success", "ResponseCode": 0,
+                                                  "StandardOutputContent": "ok", "StandardErrorContent": ""}
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(handler.ssm, "get_command_invocation", get)
+    return types.SimpleNamespace(calls=calls, answers=answers)
+
+
+def counting(ecs):
+    seen = {"describe_tasks": 0, "describe_container_instances": 0}
+    for op in seen:
+        real = getattr(ecs, op)
+        def wrapped(*a, _op=op, _real=real, **kw):
+            seen[_op] += 1
+            return _real(*a, **kw)
+        setattr(ecs, op, wrapped)
+    return seen
+
+
+def test_a_pinned_session_looks_its_task_and_host_up_once(ecs, ssm):
+    seen = counting(ecs)
+    for _ in range(3):
+        assert handler.execute_command("envoy-b", "hostname", SECOND)["statusCode"] == 200
+    assert seen == {"describe_tasks": 1, "describe_container_instances": 1}
+
+
+def test_the_first_look_is_soon_and_the_gaps_widen(ecs, ssm):
+    running = {"Status": "InProgress"}
+    ssm.answers.extend([running] * 6)
+    handler.execute_command("envoy-b", "hostname", SECOND)
+    assert ssm.calls["sleeps"] == [0.3, 0.3, 0.5, 0.5, 1, 1, 1]
+
+
+def test_a_throttled_poll_backs_off_and_carries_on(ecs, ssm):
+    from botocore.exceptions import ClientError
+    ssm.answers.append(ClientError({"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}},
+                                   "GetCommandInvocation"))
+    body = json.loads(handler.execute_command("envoy-b", "hostname", SECOND)["body"])
+    assert body["status"] == "Success" and ssm.calls["sleeps"][:3] == [0.3, 1, 0.3]
+
+
+def test_a_task_gone_since_it_was_cached_is_looked_up_afresh(ecs, ssm):
+    gone = {"Status": "Failed", "ResponseCode": 1, "StandardOutputContent": "",
+            "StandardErrorContent": "Error response from daemon: No such container: a7286"}
+    handler.execute_command("envoy-b", "hostname", SECOND)
+    ecs.tasks[SECOND]["lastStatus"] = ecs.tasks[SECOND]["desiredStatus"] = "STOPPED"
+    ssm.answers.append(gone)
+    assert handler.execute_command("envoy-b", "hostname", SECOND)["statusCode"] == 404
+    assert SECOND not in handler._tasks
+
+    seen = counting(ecs)
+    handler.execute_command("envoy-b", "hostname")
+    ssm.answers.append(gone)
+    assert handler.execute_command("envoy-b", "hostname")["statusCode"] == 200  # retried once, fresh
+    assert seen["describe_tasks"] == 2
+
+
+def test_task_counts_come_from_side_by_side_batches(monkeypatch):
+    names = [f"s{i}" for i in range(23)]
+    asked = []
+
+    class Ecs:
+        def describe_services(self, cluster, services):
+            asked.append(len(services))
+            return {"services": [{"serviceName": n, "desiredCount": 2, "runningCount": 1} for n in services]}
+    monkeypatch.setattr(handler, "ecs", Ecs())
+    counts = handler._task_counts(names)
+    assert sorted(asked) == [3, 10, 10] and counts["s22"] == {"desired": 2, "running": 1} and len(counts) == 23

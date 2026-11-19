@@ -41,9 +41,11 @@ import re
 import time
 import uuid
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import boto3
+from botocore.config import Config
 
 SERVICE_TEMPLATE_URL = os.environ["SERVICE_TEMPLATE_URL"]
 NLB_SERVICE_TEMPLATE_URL = os.environ["NLB_SERVICE_TEMPLATE_URL"]
@@ -73,7 +75,10 @@ cfn = boto3.client("cloudformation")
 ddb = boto3.client("dynamodb")
 ecs = boto3.client("ecs")
 logs = boto3.client("logs")
-ssm = boto3.client("ssm")
+# A room of people runs commands at once, each polling for its result, so
+# SSM calls back off when throttled (standard retries: exponential, jittered).
+ssm = boto3.client("ssm", config=Config(retries={"mode": "standard", "max_attempts": 6}))
+pool = ThreadPoolExecutor(max_workers=8)
 
 
 class BadRequest(Exception):
@@ -164,14 +169,12 @@ def _template(proxy):
 
 
 def _task_counts(names):
-    """{name: {desired, running}} from ECS, ten services to a call."""
-    counts = {}
-    for i in range(0, len(names), 10):
-        page = ecs.describe_services(cluster=CLUSTER, services=[f"service-{n}" for n in names[i:i + 10]])
-        for svc in page["services"]:
-            counts[svc["serviceName"][len("service-"):]] = {
-                "desired": svc["desiredCount"], "running": svc["runningCount"]}
-    return counts
+    """{name: {desired, running}} from ECS: ten services to a call, the calls side by side."""
+    batches = [names[i:i + 10] for i in range(0, len(names), 10)]
+    pages = pool.map(lambda batch: ecs.describe_services(
+        cluster=CLUSTER, services=[f"service-{n}" for n in batch])["services"], batches)
+    return {svc["serviceName"][len("service-"):]: {"desired": svc["desiredCount"], "running": svc["runningCount"]}
+            for page in pages for svc in page}
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +346,51 @@ def delete_service(name):
     return _resp(202, {"name": name, "status": "DELETING"})
 
 
+# ECS lookups for /execute, kept per warm function: a pinned session names
+# the same task on every command. An entry lives a minute at most, and goes
+# as soon as using it fails.
+CACHE_SECONDS = 60
+_tasks = {}      # task ID -> (expires, task)
+_instances = {}  # container instance ARN -> (expires, EC2 instance ID)
+
+
+def _cached(cache, key, fetch):
+    hit = cache.get(key)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    cache.pop(key, None)
+    value = fetch()
+    if value is not None:
+        cache[key] = (time.time() + CACHE_SECONDS, value)
+    return value
+
+
+def _describe_task(task):
+    """A task by ID or ARN, or None. Only a running task whose app container
+    has started is kept, since that is the only kind a command can use."""
+    def fetch():
+        found = ecs.describe_tasks(cluster=CLUSTER, tasks=[task])["tasks"]
+        return found[0] if found else None
+    found = _cached(_tasks, task.rsplit("/", 1)[-1], fetch)
+    if found and not (found["lastStatus"] == "RUNNING" and _app(found).get("runtimeId")):
+        _tasks.pop(task.rsplit("/", 1)[-1], None)
+    return found
+
+
+def _instance_id(container_instance_arn):
+    return _cached(_instances, container_instance_arn, lambda: ecs.describe_container_instances(
+        cluster=CLUSTER, containerInstances=[container_instance_arn])["containerInstances"][0]["ec2InstanceId"])
+
+
+def _forget_task(task):
+    _tasks.pop(task["taskArn"].rsplit("/", 1)[-1], None)
+    _instances.pop(task.get("containerInstanceArn"), None)
+
+
+def _app(task):
+    return next((c for c in task["containers"] if c["name"] == "app"), {})
+
+
 def _pick_task(name, task_id):
     """(task, None) for the task to run on, or (None, a 404 response).
 
@@ -356,14 +404,13 @@ def _pick_task(name, task_id):
             return None, _resp(404, {"error": f"service '{name}' not found"})
         if not task_arns:
             return None, _resp(404, {"error": f"no running tasks for service '{name}'"})
-        return ecs.describe_tasks(cluster=CLUSTER, tasks=task_arns[:1])["tasks"][0], None
+        return _describe_task(task_arns[0]), None
 
     if not isinstance(task_id, str):
         raise BadRequest("task must be a task ID")
-    tasks = ecs.describe_tasks(cluster=CLUSTER, tasks=[task_id])["tasks"] if TASK_ID_RE.match(task_id) else []
-    task = next((t for t in tasks if t["group"] == f"service:service-{name}"
-                 and t["lastStatus"] == t["desiredStatus"] == "RUNNING"), None)
-    if not task:
+    task = _describe_task(task_id) if TASK_ID_RE.match(task_id) else None
+    if not (task and task["group"] == f"service:service-{name}"
+            and task["lastStatus"] == task["desiredStatus"] == "RUNNING"):
         return None, _resp(404, {"error": f"task '{task_id}' is not a running task of service '{name}'"})
     return task, None
 
@@ -389,36 +436,20 @@ def execute_command(name, cmd, task_id=None):
     if not cmd:
         raise BadRequest("command is required")
 
-    task, error = _pick_task(name, task_id)
-    if error:
-        return error
-    app = next((c for c in task["containers"] if c["name"] == "app"), {})
-    if not app.get("runtimeId"):
-        return _resp(409, {"error": "app container not ready yet"})
-    instance_id = ecs.describe_container_instances(
-        cluster=CLUSTER, containerInstances=[task["containerInstanceArn"]],
-    )["containerInstances"][0]["ec2InstanceId"]
-
-    # The command goes to `sh -c` inside the container as one argument, so
-    # pipes and quoting behave as they would in a local shell.
-    quoted = "'" + cmd.replace("'", "'\\''") + "'"
-    command_id = ssm.send_command(
-        InstanceIds=[instance_id],
-        DocumentName="AWS-RunShellScript",
-        Parameters={"commands": [f"docker exec {app['runtimeId']} sh -c {quoted}"]},
-        TimeoutSeconds=30,
-    )["Command"]["CommandId"]
-
-    # API Gateway gives up at 29s, so stop polling well before that.
-    deadline, inv = time.time() + 22, {}
-    while time.time() < deadline:
-        time.sleep(1.5)
-        try:
-            inv = ssm.get_command_invocation(CommandId=command_id, InstanceId=instance_id)
-        except ssm.exceptions.InvocationDoesNotExist:
+    for attempt in (1, 2):
+        task, error = _pick_task(name, task_id)
+        if error:
+            return error
+        if not _app(task).get("runtimeId"):
+            return _resp(409, {"error": "app container not ready yet"})
+        inv = _run(task, cmd)
+        # A cached task can be gone by now: try once more with fresh lookups,
+        # or for a pinned task, say it has stopped.
+        if inv is None and attempt == 1 and task_id is None:
             continue
-        if inv["Status"] in ("Success", "Failed", "Cancelled", "TimedOut"):
-            break
+        if inv is None:
+            return _resp(404, {"error": f"task '{_task_summary(task)['id']}' is not a running task of service '{name}'"})
+        break
 
     return _resp(200, {
         "service": name,
@@ -428,6 +459,55 @@ def execute_command(name, cmd, task_id=None):
         "stderr": inv.get("StandardErrorContent", ""),
         "task": _task_summary(task),
     })
+
+
+# First looks soon after the command starts, when most have finished; then
+# the gaps widen.
+POLL_SECONDS = (0.3, 0.3, 0.5, 0.5)
+
+
+def _run(task, cmd):
+    """The command's invocation, as far as it got in the time there is, or None
+    if the task's container or host is gone (and the cached lookups with it)."""
+    app = _app(task)
+    try:
+        instance_id = _instance_id(task["containerInstanceArn"])
+        # The command goes to `sh -c` inside the container as one argument, so
+        # pipes and quoting behave as they would in a local shell.
+        quoted = "'" + cmd.replace("'", "'\\''") + "'"
+        command_id = ssm.send_command(
+            InstanceIds=[instance_id],
+            DocumentName="AWS-RunShellScript",
+            Parameters={"commands": [f"docker exec {app['runtimeId']} sh -c {quoted}"]},
+            TimeoutSeconds=30,
+        )["Command"]["CommandId"]
+    except ssm.exceptions.InvalidInstanceId:
+        _forget_task(task)
+        return None
+    except Exception:
+        _forget_task(task)
+        raise
+
+    # API Gateway gives up at 29s, so stop polling well before that.
+    deadline, inv, step = time.time() + 22, {}, 0
+    while time.time() < deadline:
+        time.sleep(POLL_SECONDS[step] if step < len(POLL_SECONDS) else 1)
+        step += 1
+        try:
+            inv = ssm.get_command_invocation(CommandId=command_id, InstanceId=instance_id)
+        except ssm.exceptions.InvocationDoesNotExist:
+            continue
+        except ssm.exceptions.ClientError as e:
+            if e.response["Error"]["Code"] != "ThrottlingException":
+                raise
+            time.sleep(1)  # on top of the client's own retries
+            continue
+        if inv["Status"] in ("Success", "Failed", "Cancelled", "TimedOut"):
+            break
+    if "No such container" in inv.get("StandardErrorContent", ""):
+        _forget_task(task)
+        return None
+    return inv
 
 
 # ---------------------------------------------------------------------------
