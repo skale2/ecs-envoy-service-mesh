@@ -95,7 +95,7 @@ Principle of least privilege is applied to:
 ### Security Groups
 - One group for all awsvpc tasks, allowing intra-VPC traffic only (demo debuggability). No rule in the mesh admits traffic from outside the VPC.
 - The edge proxy needs no rule of its own. Its NLB is internal, so every client — and every health check — reaches it from a VPC-local address that the intra-VPC rule already covers.
-- Envoy's admin interface, which has no authentication and can reconfigure or stop Envoy, listens on loopback only (127.0.0.1:9902). The VPC gets a read-only view on port 9901, through a listener that passes `GET /ready`, `/stats` and `/clusters` and answers anything else with 403; nothing opens 9901 beyond the VPC.
+- Envoy's admin interface, which has no authentication and can reconfigure or stop Envoy, listens on loopback only (127.0.0.1:9902). The VPC gets a read-only view on port 9901, through a listener that passes `GET` for `/ready`, `/server_info`, `/stats`, `/stats/prometheus`, `/clusters`, `/listeners`, `/config_dump`, `/memory`, `/runtime` and `/certs` and answers anything else, and every other method, with 403; nothing opens 9901 beyond the VPC.
 - Production recommendation: Restrict the intra-VPC rule to specific ports — 8080 (app), 15000 (Envoy), 9901 (admin), 8126/UDP (StatsD)
 
 ## Risk Assessment
@@ -105,7 +105,7 @@ Principle of least privilege is applied to:
 
 ### Operational Risks
 - **No mTLS**: Services within the mesh communicate in plaintext. A compromised task could sniff traffic. Mitigate by enabling Envoy mTLS.
-- **Envoy admin interface**: Loopback only. Port 9901 serves a read-only subset (readiness, stats, cluster membership) to the VPC, which still discloses the mesh's topology and task IPs to anything inside it.
+- **Envoy admin interface**: Loopback only. Port 9901 serves a read-only subset to the VPC (readiness, stats, cluster membership, listeners and the full `/config_dump`), which discloses the mesh's topology, routes, task IPs and the whole proxy configuration to anything inside it. The demo carries no secrets in that configuration (no TLS); a mesh with mTLS keys or tokens in Envoy's config must drop `/config_dump` and `/certs` from that list.
 - **Control plane latency**: Endpoint updates propagate in a few seconds — an ECS task state change invokes the transformer, and sidecars pick up the new config on their next 5-second poll. Traffic may route to a terminating task during that window.
 
 ### Container Capability Risks

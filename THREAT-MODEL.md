@@ -125,11 +125,12 @@ This document identifies trust boundaries, attack surfaces, threat scenarios, an
 
 **Likelihood:** Low — the admin interface listens on loopback only, so this requires code execution inside a task.
 
-**Impact:** Low from the VPC — the read-only view on port 9901 discloses service topology and task IPs; Medium from inside a task.
+**Impact:** Low from the VPC — the read-only view on port 9901 discloses service topology, routes, task IPs and the full proxy configuration (`/config_dump`), which in this demo holds no secrets; Medium from inside a task.
 
 **Mitigations:**
 - Admin interface bound to 127.0.0.1:9902
-- Port 9901 is a separate listener that passes only `GET /ready`, `/stats` and `/clusters` to it, and answers everything else with 403
+- Port 9901 is a separate listener that passes only `GET` for `/ready`, `/server_info`, `/stats`, `/stats/prometheus`, `/clusters`, `/listeners`, `/config_dump`, `/memory`, `/runtime` and `/certs` to it, and answers everything else with 403
+- A deployment with secrets in Envoy's config (mTLS keys, tokens) drops `/config_dump` and `/certs` from that list
 - 9901 is reachable only within the VPC (security group restricted), with no internet-facing path
 
 ### T6: SSRF against instance metadata

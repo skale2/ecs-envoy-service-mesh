@@ -325,7 +325,7 @@ def test_a_load_balanced_service_without_its_address_gets_no_cluster(mesh, monke
     assert sorted(written) == ["lb2"]
 
 
-# --------------------------------------------------------------------------- review repros
+# --------------------------------------------------------------------------- port changes, rollbacks, refusals by status, late stack events
 
 def nlb_ready(mesh):
     api("POST", "one", {"proxy": "nlb"})
@@ -438,7 +438,7 @@ def test_a_rollback_with_no_failed_resource_still_says_why(mesh):
 
 
 
-# --------------------------------------------------------------------------- re-review repros
+# --------------------------------------------------------------------------- older services, and writes that are lost or late
 
 def legacy_service(mesh):
     """A service from before rows had a status: an older template's stack, and
