@@ -19,13 +19,9 @@
       position: fixed; z-index: 1; padding: 14px 18px; border-radius: 10px;
       background: var(--panel); border: 1px solid var(--line); backdrop-filter: blur(6px);
     }
-    #hud { top: 16px; left: 16px; pointer-events: none; }
-    h1 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
-    .stats { display: flex; gap: 30px; }
-    .stat b { display: block; font-size: 30px; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; }
-    .stat span, .legend, th { color: var(--muted); font-size: 12px; }
-    #spark { display: block; margin-top: 12px; }
-    .legend { margin-top: 8px; }
+    /* The colour key, unboxed in the bottom-right corner, out of the way. */
+    #key { position: fixed; z-index: 1; right: 16px; bottom: 16px; pointer-events: none; text-align: right; text-shadow: 0 0 6px #0e0e0e; }
+    .legend, th { color: var(--muted); font-size: 12px; }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin: 0 5px 0 12px; vertical-align: -1px; }
     .dot:first-child { margin-left: 0; }
     #error { color: var(--slower); margin-top: 6px; }
@@ -156,15 +152,7 @@
           crossorigin="anonymous"></script>
 </head>
 <body>
-  <div id="hud" class="panel">
-    <h1>Service mesh · live</h1>
-    <div class="stats">
-      <div class="stat"><b id="tps">–</b><span>requests/s, all hops</span></div>
-      <div class="stat"><b id="services">–</b><span>services</span></div>
-      <div class="stat"><b id="errors">–</b><span>errors</span></div>
-      <div class="stat"><b id="p99">–</b><span>p99, slowest hop</span></div>
-    </div>
-    <svg id="spark" width="460" height="40"></svg>
+  <div id="key">
     <div class="legend">
       <span class="dot" style="background:var(--service)"></span>mesh service
       <span class="dot" style="background:var(--nlb)"></span>NLB service
@@ -185,7 +173,6 @@
 
   <script>
     const POLL_MS = 3000;
-    const HISTORY = 100;          // sparkline samples: about five minutes
     const PULSE_MS = 1600;        // how long a new service's ring takes to expand
     const FADE_MS = 1500;         // how long a departing service takes to fade
 
@@ -273,7 +260,6 @@
     const links = new Map();      // "source target" -> link
     const loads = new Map();      // "<target>-load" -> that load test's settings
     let loadsAt = 0;
-    const history = [];
     const feed = [];
     let previous = null;
     let shape = '';               // which services exist and which edges carry traffic
@@ -847,26 +833,6 @@
     // Panels
     // ---------------------------------------------------------------------
 
-    function renderHud(edges) {
-      const total = traffic(edges);
-      const worst = Math.max(...edges.map(e => e.p99Ms ?? 0));
-      history.push(total.tps);
-      if (history.length > HISTORY) history.shift();
-
-      $('tps').textContent = fmtTps(total.tps);
-      $('services').textContent = [...nodes.values()].filter(n => ['service', 'nlb', 'alb'].includes(n.kind) && !n.leftAt).length;
-      $('errors').textContent = fmtPct(total.errorRate);
-      $('errors').style.color = total.errorRate > 0.01 ? C.slower : '';
-      $('p99').textContent = edges.length ? fmtMs(worst) : '–';
-      $('p99').style.color = edges.length ? latencyColor(worst) : '';
-
-      // Newest sample at the right edge, scaled to the largest one shown.
-      const w = 460, h = 40, max = Math.max(1, ...history), step = w / (HISTORY - 1);
-      const points = history.map((v, i) => `${w - (history.length - 1 - i) * step},${h - 3 - (v / max) * (h - 6)}`);
-      $('spark').innerHTML = history.length < 2 ? '' :
-        `<polyline points="${points.join(' ')}" fill="none" stroke="${C.load}" stroke-width="2" stroke-linejoin="round"/>`;
-    }
-
     function renderFeed() {
       $('feed').innerHTML = feed.map(e =>
         `<div><time>${e.at.toLocaleTimeString()}</time>${esc(e.text)}</div>`).join('');
@@ -1172,10 +1138,9 @@
         if (loose == null) graph.cooldownTicks(reshaped ? 60 : 0);
         graph.graphData({ nodes: [...nodes.values()], links: [...links.values()] });
       }
-      // Generous padding: the HUD covers the top-left corner.
+      // Generous padding, so labels and the corner panels clear each other.
       if (reshaped && !fitted) { fitted = refit = true; setTimeout(() => graph.zoomToFit(600, 220), 50); }
 
-      if (!first) renderHud(edges);
       renderFeed();
       if (selected && Date.now() - detailAt > 60_000) loadDetail();
       // An open card follows its node or link; it closes if that is gone.
