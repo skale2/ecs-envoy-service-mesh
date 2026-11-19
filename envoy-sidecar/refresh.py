@@ -1,4 +1,8 @@
-"""Keeps Envoy's config files in step with S3.
+"""Delivery: keeps this proxy's copy of the four files in step with S3.
+
+The control plane writes cds, eds, lds and rds.yaml to the S3 bucket. This
+process polls them with conditional GETs and moves each new version into
+/etc/envoy, where Envoy watches for it.
 
     refresh.py --once   fetch every file now, and fail if any is missing
     refresh.py          check every 5 seconds, forever
@@ -14,16 +18,16 @@ import yaml
 from botocore.exceptions import ClientError
 
 BUCKET = os.environ["S3_BUCKET"]
+REGION = os.environ["AWS_REGION"]
 PREFIX = "mesh"
-CONFIG_DIR = "/etc/envoy"
-EDS_DIR = os.path.join(CONFIG_DIR, "eds")
 # Clusters are fetched before endpoints, the reverse of the order the
 # transformer writes them, so every cluster in a cds.yaml we fetch has its
 # endpoints in the eds.yaml we fetch next.
 FILES = ["cds.yaml", "eds.yaml", "lds.yaml", "rds.yaml"]
 INTERVAL_SECONDS = 5
 
-REGION = os.environ["AWS_REGION"]
+CONFIG_DIR = "/etc/envoy"
+EDS_DIR = os.path.join(CONFIG_DIR, "eds")
 
 s3 = botocore.session.get_session().create_client("s3", region_name=REGION)
 

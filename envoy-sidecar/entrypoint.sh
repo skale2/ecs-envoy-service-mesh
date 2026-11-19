@@ -2,7 +2,7 @@
 # Starts Envoy, as a sidecar (SIDECAR=1, the default) or as the edge proxy (SIDECAR=0).
 #
 #   1. Interception: iptables hands Envoy every outbound connection (sidecar only)
-#   2. Bootstrap:    fetch the mesh's files from S3 and point Envoy at them
+#   2. Bootstrap:    fetch the four files (cds/eds/lds/rds) from S3 and point Envoy at them
 #   3. Start:        keep the files current in the background, and run Envoy
 #
 # Needs SERVICE_NAME, S3_BUCKET and AWS_REGION.
@@ -48,7 +48,6 @@ for attempt in $(seq 1 12); do
     echo "config fetch ${attempt}/12 failed; retrying in 5 s"
     sleep 5
 done
-OWN_ENDPOINTS="${CONFIG_DIR}/eds/${SERVICE_NAME}.yaml"
 for file in cds.yaml eds.yaml lds.yaml rds.yaml "eds/${SERVICE_NAME}.yaml"; do
     [ -f "${CONFIG_DIR}/${file}" ] || echo 'resources: []' > "${CONFIG_DIR}/${file}"
 done
@@ -60,6 +59,7 @@ task_zone() {
 }
 ZONE=$(task_zone 2>/dev/null) || ZONE=""
 
+OWN_ENDPOINTS="${CONFIG_DIR}/eds/${SERVICE_NAME}.yaml"
 cat > "${CONFIG_DIR}/envoy.yaml" <<EOF
 node:
     id: ${SERVICE_NAME}-${HOSTNAME}
