@@ -22,6 +22,7 @@ the event that its stack had gone was lost.
 """
 import json
 import os
+from datetime import timezone
 
 import boto3
 
@@ -93,40 +94,42 @@ def reconcile(stack_id, event_status):
     params = {p["ParameterKey"]: p.get("ParameterValue") for p in stack.get("Parameters", [])}
     revision = params.get("Revision")
     fields = {f: (t, params[k]) for k, (f, t) in FROM_STACK.items() if params.get(k)}
+    created = stack["CreationTime"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") \
+        if stack.get("CreationTime") else ""
     print(json.dumps({"service": name, "event": event_status, "stack": status}))
 
+    write = lambda *a, **kw: _write(name, stack_id, created, *a, **kw)  # noqa: E731
     if status == "DELETE_COMPLETE":
-        return _write(name, stack_id, delete=True)
+        return write(delete=True)
     if status == "DELETE_IN_PROGRESS":
-        return _write(name, stack_id, "DELETING")
+        return write("DELETING")
     if status in UPDATING:
-        return _write(name, stack_id, "UPDATING", unless_revision=revision)
+        return write("UPDATING", unless_revision=revision)
     if status in READY:
-        return _write(name, stack_id, "READY", fields=fields)
+        return write("READY", fields=fields)
     if status in ROLLED_BACK:
         why = failure_reason(stack_id) or stack.get("StackStatusReason") or "rolled back"
-        return _write(name, stack_id, "READY", reason=f"the last change failed: {why}", fields=fields)
+        return write("READY", reason=f"the last change failed: {why}", fields=fields)
     if status in FAILED:
-        return _write(name, stack_id, "FAILED", reason=failure_reason(stack_id) or stack.get("StackStatusReason"))
+        return write("FAILED", reason=failure_reason(stack_id) or stack.get("StackStatusReason"))
 
 
-def _write(name, stack_id, status=None, reason=None, unless_revision=None, delete=False, fields=None):
+def _write(name, stack_id, created, status=None, reason=None, unless_revision=None, delete=False, fields=None):
     """One conditional write to the service's row, which must exist and belong
-    to this stack. A row the API wrote holds its stack's ID, or is waiting for
-    it (it has a requestedAt), and nothing else may claim it; a row an older
-    template wrote has neither, and takes this stack's ID.
+    to this stack: it holds this stack's ID, or it holds none and this stack
+    takes it. A row being created is taken only by a stack created no earlier
+    than it was asked for, its own, never by an older stack of that name.
     With `unless_revision`, a row whose registry entry has already reported
     that revision, the change this event is about, is left as it is."""
-    names = {"#name": "name", "#stackId": "stackId", "#at": "requestedAt"}
-    values = {":id": {"S": stack_id}}
-    condition = ("attribute_exists(#name) AND (#stackId = :id OR "
-                 "(attribute_not_exists(#stackId) AND attribute_not_exists(#at)))")
+    names = {"#name": "name", "#stackId": "stackId", "#at": "requestedAt", "#status": "status"}
+    values = {":id": {"S": stack_id}, ":creating": {"S": "CREATING"}, ":created": {"S": created}}
+    condition = ("attribute_exists(#name) AND (#stackId = :id OR (attribute_not_exists(#stackId) AND "
+                 "(attribute_not_exists(#status) OR #status <> :creating OR #at <= :created)))")
     try:
         if delete:
             ddb.delete_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}, ConditionExpression=condition,
                             ExpressionAttributeNames=names, ExpressionAttributeValues=values)
             return
-        names["#status"] = "status"
         values[":status"] = {"S": status}
         update = "SET #status = :status, #stackId = :id"
         for f, (t, v) in (fields or {}).items():

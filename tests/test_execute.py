@@ -195,3 +195,10 @@ def test_a_pinned_task_stopped_since_it_was_cached_is_a_404(ecs, ssm):
                         "StandardErrorContent": "Error response from daemon: Container a7286 is not running"})
     assert handler.execute_command("envoy-b", "hostname", SECOND)["statusCode"] == 404
     assert SECOND not in handler._tasks
+
+
+def test_a_command_that_itself_says_not_running_is_not_run_twice(ecs, ssm):
+    ssm.answers.append({"Status": "Failed", "ResponseCode": 3, "StandardOutputContent": "",
+                        "StandardErrorContent": "nginx is not running\n"})
+    resp = handler.execute_command("envoy-b", "service nginx status")
+    assert resp["statusCode"] == 200 and len(ssm.calls["send"]) == 1

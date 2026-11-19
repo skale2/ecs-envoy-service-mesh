@@ -488,6 +488,9 @@ def execute_command(name, cmd, task_id=None):
     })
 
 
+DOCKER_GONE = re.compile(r"^Error response from daemon: (No such container|[Cc]ontainer \S+ is not running)",
+                         re.MULTILINE)
+
 # First looks soon after the command starts, when most have finished; then
 # the gaps widen.
 POLL_SECONDS = (0.3, 0.3, 0.5, 0.5)
@@ -531,8 +534,9 @@ def _run(task, cmd):
             continue
         if inv["Status"] in ("Success", "Failed", "Cancelled", "TimedOut"):
             break
-    # Docker's word for a container that has stopped, or been removed since.
-    if re.search(r"No such container|is not running", inv.get("StandardErrorContent", ""), re.IGNORECASE):
+    # Docker's own error for a container that has stopped, or been removed
+    # since, at the start of a line: not the command's output saying the same.
+    if DOCKER_GONE.search(inv.get("StandardErrorContent", "")):
         _forget_task(task)
         return None
     return inv

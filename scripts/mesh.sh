@@ -167,8 +167,12 @@ mesh() {
           *) image="$1"; shift ;;
         esac
       done
-      _mesh_request POST "/services/$name" "$(_mesh_json image "$image" tasks "$tasks" port "$port" proxy "$proxy")" \
-        | _mesh_pretty || return 1
+      local out
+      out=$(_mesh_request POST "/services/$name" "$(_mesh_json image "$image" tasks "$tasks" port "$port" proxy "$proxy")")
+      printf '%s\n' "$out" | _mesh_pretty || return 1
+      # Nothing changed, so there is nothing to wait for, and any reason on
+      # the service is an earlier change's.
+      case "$out" in *'"UNCHANGED"'*) wait=0 ;; esac
       [ "$wait" = 0 ] || { _mesh_wait "$name" _mesh_service_settled "$name" && _mesh_service_outcome "$name"; }
       ;;
 

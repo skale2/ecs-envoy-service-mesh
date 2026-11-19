@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import types
+from datetime import datetime, timezone
 
 import boto3
 import pytest
@@ -28,6 +29,7 @@ import aws_io  # noqa: E402
 
 STACK_ID = "arn:aws:cloudformation:us-west-2:123456789012:stack/mesh-svc-mx-a/1111"
 OTHER_ID = "arn:aws:cloudformation:us-west-2:123456789012:stack/mesh-svc-mx-a/2222"
+OLD = datetime(2026, 11, 1, tzinfo=timezone.utc)
 
 
 class FakeCfn:
@@ -39,10 +41,12 @@ class FakeCfn:
         self.stacks, self.events, self.calls = {}, {}, []
 
     def create_stack(self, StackName, TemplateURL, Parameters, OnFailure):
-        if StackName in self.stacks:
+        # A deleted stack's name is free again.
+        if StackName in self.stacks and self.stacks[StackName]["StackStatus"] != "DELETE_COMPLETE":
             raise self.exceptions.AlreadyExistsException()
         self.calls.append(("create", StackName, {p["ParameterKey"]: p["ParameterValue"] for p in Parameters}))
         self.stacks[StackName] = {"StackName": StackName, "StackId": STACK_ID, "StackStatus": "CREATE_IN_PROGRESS",
+                                  "CreationTime": datetime.now(timezone.utc),
                                   "Parameters": [{"ParameterKey": p["ParameterKey"], "ParameterValue": p["ParameterValue"]}
                                                  for p in Parameters]}
         return {"StackId": STACK_ID}
@@ -290,7 +294,7 @@ def test_the_entry_s_delete_never_makes_a_row(mesh):
 def test_an_old_stack_s_late_delete_leaves_a_new_service_of_the_same_name(mesh):
     ready_service(mesh)
     mesh.cfn.stacks["old"] = {"StackName": "mesh-svc-mx-a-old", "StackId": OTHER_ID, "StackStatus": "DELETE_COMPLETE",
-                              "Parameters": []}
+                              "Parameters": [], "CreationTime": OLD}
     status.handler({"detail": {"stack-id": OTHER_ID, "status-details": {"status": "DELETE_COMPLETE"}}}, None)
     assert row(mesh)["status"] == "READY"
 
@@ -359,7 +363,8 @@ def test_a_port_change_routes_only_once_the_stack_has_moved_the_listener_and_a_f
 
 
 def test_an_old_stack_s_delete_complete_during_a_re_create_leaves_the_new_row(mesh, monkeypatch):
-    mesh.cfn.stacks["old"] = {"StackName": "old", "StackId": OTHER_ID, "StackStatus": "DELETE_COMPLETE", "Parameters": []}
+    mesh.cfn.stacks["old"] = {"StackName": "old", "StackId": OTHER_ID, "StackStatus": "DELETE_COMPLETE", "Parameters": [],
+                             "CreationTime": OLD}
     real = mesh.cfn.create_stack
 
     def create_while_the_old_delete_lands(**kw):
@@ -430,3 +435,63 @@ def test_a_rollback_with_no_failed_resource_still_says_why(mesh):
     api("PATCH", "one", {"tasks": 4})
     stack_says(mesh, "UPDATE_ROLLBACK_COMPLETE", events=[])
     assert row(mesh)["reason"] == "the last change failed: rolled back"
+
+
+
+# --------------------------------------------------------------------------- re-review repros
+
+def legacy_service(mesh):
+    """A service from before rows had a status: an older template's stack, and
+    a row with no status, stackId or requestedAt."""
+    mesh.cfn.stacks["mesh-svc-mx-a"] = {
+        "StackName": "mesh-svc-mx-a", "StackId": STACK_ID, "StackStatus": "CREATE_COMPLETE", "CreationTime": OLD,
+        "Parameters": [{"ParameterKey": k, "ParameterValue": v} for k, v in
+                       {"ServiceName": "mx-a", "ImageUri": "demo-uri", "AppPort": "8080", "DesiredCount": "1"}.items()]}
+    mesh.ddb.put_item(TableName="registry", Item={"name": {"S": "mx-a"}, "port": {"N": "8080"}})
+
+
+def test_an_older_service_changed_through_the_api_is_still_followed_to_the_end(mesh):
+    legacy_service(mesh)
+    assert api("PATCH", "one", {"tasks": 2})[0] == 202
+    stack_says(mesh, "UPDATE_IN_PROGRESS")
+    stack_says(mesh, "UPDATE_ROLLBACK_COMPLETE", events=[
+        {"ResourceType": "AWS::ECS::Service", "LogicalResourceId": "Service", "ResourceStatus": "UPDATE_FAILED",
+         "ResourceStatusReason": "no capacity"},
+        {"ResourceType": "AWS::CloudFormation::Stack", "LogicalResourceId": "mesh-svc-mx-a",
+         "ResourceStatus": "UPDATE_IN_PROGRESS", "ResourceStatusReason": "User Initiated"}])
+    r = row(mesh)
+    assert (r["status"], r["reason"], r["stackId"], r["tasks"]) == (
+        "READY", "the last change failed: Service: no capacity", STACK_ID, "1")
+    stack_says(mesh, "DELETE_IN_PROGRESS")
+    registry_entry_runs(mesh, action="Delete")
+    stack_says(mesh, "DELETE_COMPLETE")
+    assert row(mesh) is None
+    assert api("POST", "one")[0] == 202
+
+
+def test_a_create_whose_stack_id_never_landed_is_still_its_own_stack_s(mesh, monkeypatch):
+    real = mesh.ddb.update_item
+
+    def lose_the_stack_id_write(**kw):
+        if "#stackId = :id" in kw.get("UpdateExpression", "") and "ConditionExpression" in kw \
+                and kw["ConditionExpression"] == "#at = :at":
+            raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}}, "UpdateItem")
+        return real(**kw)
+    monkeypatch.setattr(handler.ddb, "update_item", lose_the_stack_id_write)
+    with pytest.raises(ClientError):
+        api("POST", "one")
+    monkeypatch.setattr(handler.ddb, "update_item", real)
+    assert "stackId" not in row(mesh)
+    stack_says(mesh, "CREATE_FAILED")
+    assert (row(mesh)["status"], row(mesh)["stackId"]) == ("FAILED", STACK_ID)
+
+
+def test_a_row_deleted_while_its_stack_starts_stays_deleted(mesh, monkeypatch):
+    real = mesh.cfn.create_stack
+
+    def create_after_the_row_went(**kw):
+        mesh.ddb.delete_item(TableName="registry", Key={"name": {"S": "mx-a"}})
+        return real(**kw)
+    monkeypatch.setattr(mesh.cfn, "create_stack", create_after_the_row_went)
+    api("POST", "one")
+    assert row(mesh) is None
