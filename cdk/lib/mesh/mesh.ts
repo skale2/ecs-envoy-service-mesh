@@ -151,25 +151,6 @@ export class Mesh extends Construct {
       role: instanceRole,
     });
 
-    // SSM returns only the first 24,000 characters of a command's output, so
-    // the agent also writes all of it here. Private, and kept for a day.
-    const commandOutputBucket = new s3.Bucket(this, 'CommandOutputBucket', {
-      encryption: s3.BucketEncryption.S3_MANAGED,
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
-      enforceSSL: true,
-      lifecycleRules: [{ expiration: cdk.Duration.days(1), abortIncompleteMultipartUploadAfter: cdk.Duration.days(1) }],
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-      autoDeleteObjects: true,
-    });
-    this.commandOutput = { bucket: commandOutputBucket, prefix: 'commands' };
-    // The agent uploads with the bucket-owner-full-control ACL, which needs
-    // PutObjectAcl as well; with ACLs disabled, S3 accepts no other ACL.
-    instanceRole.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['s3:PutObject', 's3:PutObjectAcl'],
-      resources: [commandOutputBucket.arnForObjects(`${this.commandOutput.prefix}/*`)],
-    }));
-
     const asg = new autoscaling.AutoScalingGroup(this, 'AsgCapacity', {
       vpc,
       launchTemplate,
@@ -224,6 +205,27 @@ export class Mesh extends Construct {
     });
     this.registryTable = controlPlane.registryTable;
     this.registryWriter = controlPlane.registryWriter;
+
+    // SSM returns only the first 24,000 characters of a command's output, so
+    // the agent also writes all of it here. Private, and kept for a day.
+    const commandOutputBucket = new s3.Bucket(this, 'CommandOutputBucket', {
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      enforceSSL: true,
+      serverAccessLogsBucket: controlPlane.accessLogBucket,
+      serverAccessLogsPrefix: 'command-output-access/',
+      lifecycleRules: [{ expiration: cdk.Duration.days(1), abortIncompleteMultipartUploadAfter: cdk.Duration.days(1) }],
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+    });
+    this.commandOutput = { bucket: commandOutputBucket, prefix: 'commands' };
+    // The agent uploads with the bucket-owner-full-control ACL, which needs
+    // PutObjectAcl as well; with ACLs disabled, S3 accepts no other ACL.
+    instanceRole.addToPrincipalPolicy(new iam.PolicyStatement({
+      actions: ['s3:PutObject', 's3:PutObjectAcl'],
+      resources: [commandOutputBucket.arnForObjects(`${this.commandOutput.prefix}/*`)],
+    }));
 
     const envoySidecarImage = new ecr_assets.DockerImageAsset(this, 'EnvoySidecarImage', {
       directory: props.envoySidecarDir,

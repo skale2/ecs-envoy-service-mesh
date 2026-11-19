@@ -264,3 +264,28 @@ def test_an_output_over_a_megabyte_is_cut_there_and_says_so(monkeypatch, ssm):
 def test_an_output_of_exactly_a_megabyte_is_not_marked_as_cut(monkeypatch, ssm):
     s3 = FakeS3(b"z" * handler.MAX_OUTPUT_BYTES)
     assert run(monkeypatch, ssm, s3, "z" * 24000)["stdout"] == "z" * handler.MAX_OUTPUT_BYTES
+
+
+def test_binary_output_is_cut_to_fit_lambda_s_response_limit(monkeypatch, ssm):
+    # 1 MB of control characters: 7 bytes each once the body and then the response are JSON.
+    s3 = FakeS3(b"\x01" * handler.MAX_OUTPUT_BYTES)
+    monkeypatch.setattr(handler, "s3", s3)
+    ssm.answers.append({"Status": "Success", "ResponseCode": 0, "StandardOutputContent": "\x01" * 24000,
+                        "StandardErrorContent": "", "CommandId": "c", "InstanceId": "i-1"})
+    resp = handler.execute_command("envoy-b", "cat /bin/sh", SECOND)
+    assert len(json.dumps(resp)) < 5 * 1024 * 1024  # the runtime's encoding (Python 3.11: ASCII only)
+    stdout = json.loads(resp["body"])["stdout"]
+    kept = len(stdout) - len(stdout.lstrip("\x01"))
+    assert 0 < kept < handler.MAX_OUTPUT_BYTES
+    assert stdout.endswith(f"--output cut at {kept} characters to fit the API's response--")
+
+
+def test_text_output_of_a_megabyte_is_not_cut_to_fit(monkeypatch, ssm):
+    s3 = FakeS3("é".encode() * (handler.MAX_OUTPUT_BYTES // 2))
+    stdout = run(monkeypatch, ssm, s3, "é" * 24000)["stdout"]
+    assert stdout == "é" * (handler.MAX_OUTPUT_BYTES // 2)
+
+
+def test_a_response_keeps_non_ascii_characters_as_they_are():
+    # Escaped, each would take 6 bytes in the body and 7 once Lambda encodes the response.
+    assert handler._resp(200, {"stdout": "é"})["body"] == '{"stdout": "é"}'

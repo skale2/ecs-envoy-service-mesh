@@ -33,6 +33,8 @@ export class MeshControlPlane extends Construct {
   public readonly namespace: servicediscovery.HttpNamespace;
   public readonly hostedZone: route53.PrivateHostedZone;
   public readonly xdsBucket: s3.Bucket;
+  /** Where the mesh's buckets write their S3 server access logs. */
+  public readonly accessLogBucket: s3.Bucket;
   public readonly envoyTaskRole: iam.Role;
   public readonly registryTable: dynamodb.Table;
   /** Custom-resource ServiceToken both entrypoints use to register a service. */
@@ -60,7 +62,7 @@ export class MeshControlPlane extends Construct {
 
     // Envoy's config. Proxies poll it with conditional GETs, so an unchanged
     // file costs a 304 and no download (see envoy-sidecar/refresh.py).
-    const xdsAccessLogBucket = new s3.Bucket(this, 'XdsAccessLogBucket', {
+    this.accessLogBucket = new s3.Bucket(this, 'XdsAccessLogBucket', {
       encryption: s3.BucketEncryption.S3_MANAGED,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       enforceSSL: true,
@@ -73,7 +75,7 @@ export class MeshControlPlane extends Construct {
       encryption: s3.BucketEncryption.S3_MANAGED,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       enforceSSL: true,
-      serverAccessLogsBucket: xdsAccessLogBucket,
+      serverAccessLogsBucket: this.accessLogBucket,
       serverAccessLogsPrefix: 'xds-bucket-access/',
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       autoDeleteObjects: true,

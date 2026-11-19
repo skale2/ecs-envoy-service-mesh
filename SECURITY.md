@@ -54,7 +54,7 @@ Principle of least privilege is applied to:
 **At rest:**
 - S3 xDS configuration bucket: Encrypted with SSE-S3 (AES-256)
 - Block Public Access enabled on all S3 buckets
-- S3 access logging for the xDS bucket, to a dedicated log bucket
+- S3 access logging for the xDS bucket and the command output bucket, to a dedicated log bucket
 - Command output bucket (SSM Run Command output, which `/execute` reads when SSM cuts it at 24,000 characters): SSE-S3, ACLs disabled, objects expire after one day
 - Service registry table: DynamoDB encryption at rest (always on), point-in-time recovery enabled, no resource policy — reachable only through IAM by the two Lambda roles above
 

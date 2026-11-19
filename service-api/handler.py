@@ -93,7 +93,7 @@ def _resp(code, body):
     return {
         "statusCode": code,
         "headers": {"Content-Type": "application/json"},
-        "body": json.dumps(body),
+        "body": json.dumps(body, ensure_ascii=False),
     }
 
 
@@ -486,7 +486,7 @@ def execute_command(name, cmd, task_id=None):
         "service": name,
         "status": inv.get("Status", "Pending"),
         "exitCode": inv.get("ResponseCode"),
-        "stdout": _stdout(inv),
+        "stdout": _fit(_stdout(inv)),
         "stderr": inv.get("StandardErrorContent", ""),
         "task": _task_summary(task),
     })
@@ -553,6 +553,9 @@ SSM_OUTPUT_CHARS = 24000
 SSM_TRUNCATED = "--output truncated--"
 # The most of a command's output /execute returns.
 MAX_OUTPUT_BYTES = 1024 * 1024
+# Lambda answers with at most 6 MB, counted once its runtime has encoded the
+# response, body and all, as JSON; stdout gets at most this of it.
+MAX_STDOUT_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
 def _stdout(inv):
@@ -575,6 +578,24 @@ def _stdout(inv):
     if len(whole) > MAX_OUTPUT_BYTES:
         return whole[:MAX_OUTPUT_BYTES].decode(errors="ignore") + f"\n--output cut at {MAX_OUTPUT_BYTES} bytes--"
     return whole.decode(errors="replace")
+
+
+def _fit(stdout):
+    """stdout, cut if need be to fit the response.
+
+    Text fits. Binary output may not: a control character is 6 bytes in the
+    body's JSON and 7 once the runtime encodes the body, and before Python 3.12
+    the runtime escapes every other non-ASCII character too.
+    """
+    def size(text):
+        return len(json.dumps(json.dumps(text, ensure_ascii=False)))
+    if size(stdout) <= MAX_STDOUT_RESPONSE_BYTES:
+        return stdout
+    low, high = 0, len(stdout)  # the longest start of it that fits
+    while low < high:
+        mid = (low + high + 1) // 2
+        low, high = (mid, high) if size(stdout[:mid]) <= MAX_STDOUT_RESPONSE_BYTES else (low, mid - 1)
+    return stdout[:low] + f"\n--output cut at {low} characters to fit the API's response--"
 
 
 # ---------------------------------------------------------------------------
