@@ -73,17 +73,20 @@ def tasks_not_stopping(cluster, task_ids):
     too late for callers to move off. Marking it to stop raises one, and a pass
     that leaves such tasks out moves callers off while the task still answers.
 
-    If ECS can't be asked, every task is kept: config still follows Cloud Map.
+    If ECS can't be asked, or knows none of the tasks (the wrong cluster, not
+    every task gone at once), every task is kept: config still follows Cloud Map.
     """
-    serving = set()
+    described = []
     try:
         for start in range(0, len(task_ids), DESCRIBE_BATCH):
-            tasks = ecs.describe_tasks(cluster=cluster, tasks=task_ids[start:start + DESCRIBE_BATCH])["tasks"]
-            serving.update(task["taskArn"].rsplit("/", 1)[1] for task in tasks if task["desiredStatus"] == "RUNNING")
+            described += ecs.describe_tasks(cluster=cluster, tasks=task_ids[start:start + DESCRIBE_BATCH])["tasks"]
     except ecs.exceptions.ClientError:
-        logging.getLogger(__name__).warning("DescribeTasks failed; keeping every task Cloud Map lists", exc_info=True)
+        logging.getLogger(__name__).warning("DescribeTasks failed", exc_info=True)
+        described = []
+    if task_ids and not described:
+        logging.getLogger(__name__).warning("ECS describes none of Cloud Map's tasks; keeping every one")
         return set(task_ids)
-    return serving
+    return {task["taskArn"].rsplit("/", 1)[1] for task in described if task["desiredStatus"] == "RUNNING"}
 
 
 def upload_if_changed(bucket, key, content):

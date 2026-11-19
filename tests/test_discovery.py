@@ -50,12 +50,12 @@ class FakeEcs:
     exceptions = types.SimpleNamespace(ClientError=ClientError)
 
     def __init__(self, statuses):
-        self.statuses, self.calls, self.error = statuses, [], None
+        self.statuses, self.calls, self.error, self.error_after = statuses, [], None, 0
 
     def describe_tasks(self, cluster, tasks):
         assert 0 < len(tasks) <= 100, "ECS takes 1 to 100 tasks a call"
         self.calls.append((cluster, list(tasks)))
-        if self.error:
+        if self.error and len(self.calls) > self.error_after:
             raise ClientError({"Error": {"Code": self.error}}, "DescribeTasks")
         return {"tasks": [{"taskArn": f"arn:aws:ecs:us-west-2:123456789012:task/mesh/{t}",
                            "lastStatus": self.statuses[t][0], "desiredStatus": self.statuses[t][1]}
@@ -119,3 +119,18 @@ def test_if_ecs_cant_be_asked_every_task_cloud_map_lists_is_kept(aws):
     ecs = aws({"orders": ["t1", "t2"]}, {"t1": RUNNING, "t2": ("DEACTIVATING", "STOPPED")})
     ecs.error = "ThrottlingException"
     assert ips(aws_io.discover_endpoints("ns", ["orders"], CLUSTER), "orders") == ["10.0.0.0", "10.0.0.1"]
+
+
+def test_if_ecs_knows_none_of_the_tasks_every_task_cloud_map_lists_is_kept(aws):
+    # The wrong cluster answers with every task MISSING; that mustn't empty the mesh.
+    ecs = aws({"orders": ["t1", "t2"], "users": ["t3"]}, {})
+    endpoints = aws_io.discover_endpoints("ns", ["orders", "users"], CLUSTER)
+    assert (ips(endpoints, "orders"), ips(endpoints, "users")) == (["10.0.0.0", "10.0.0.1"], ["10.0.0.0"])
+    assert len(ecs.calls) == 1
+
+
+def test_a_failure_part_way_through_keeps_every_task_too(aws):
+    services = {"orders": [f"t{t}" for t in range(150)]}
+    ecs = aws(services, {task_id: ("DEACTIVATING", "STOPPED") for task_id in services["orders"]})
+    ecs.error, ecs.error_after = "ThrottlingException", 1  # the first 100 are answered, the next call fails
+    assert len(aws_io.discover_endpoints("ns", ["orders"], CLUSTER)["orders"]) == 150
