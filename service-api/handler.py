@@ -571,10 +571,11 @@ def _iptables(cmd):
 DOCKER_GONE = re.compile(r"^Error response from daemon: (No such container|[Cc]ontainer \S+ is not running)",
                          re.MULTILINE)
 
-# A short command's answer is ready about 0.6-0.8 s after SendCommand (the
-# agent, then its upload of the output), a long output's by about 2 s, so the
-# looks come every 0.15-0.2 s from 0.5 s to 1.75 s; then the gaps widen.
-POLL_SECONDS = (0.5, 0.15, 0.15, 0.15, 0.2, 0.2, 0.2, 0.2, 0.3, 0.5)
+# A short command's answer is ready 0.55-0.9 s after SendCommand (the agent,
+# then its upload of the output; sooner when the agent is warm), a long
+# output's by about 2 s, so the looks come every 0.15-0.2 s from 0.45 s to
+# 1.85 s; then the gaps widen.
+POLL_SECONDS = (0.45, 0.15, 0.15, 0.15, 0.15, 0.2, 0.2, 0.2, 0.2, 0.3, 0.5)
 
 
 def _run(task, cmd, listing=None):
