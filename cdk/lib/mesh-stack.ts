@@ -95,6 +95,7 @@ export class ServiceMeshStack extends cdk.Stack {
       prefix,
       passRoleArns: [mesh.ref.executionRoleArn, mesh.ref.taskRoleArn],
       images,
+      commandOutput: mesh.commandOutput,
     });
 
     // -------------------------------------------------------

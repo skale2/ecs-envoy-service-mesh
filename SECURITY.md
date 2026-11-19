@@ -39,8 +39,9 @@ Principle of least privilege is applied to:
 
 - **Envoy task role**: S3 read-only access (xDS configs), SSM for ECS Exec debugging, CloudWatch for metrics
 - **Transformer Lambda role**: Cloud Map `ListServices` and `ListInstances` (which IAM cannot scope to a namespace, so the function filters by namespace ID), S3 read/write to the xDS bucket, read-only on the service registry table, and ECS `DescribeTasks`, limited by the `ecs:cluster` condition to the mesh's cluster, to leave out the tasks ECS is stopping. The transformer never writes the registry; it only renders it.
-- **Service API Lambda role**: read-only on the service registry table (each service's own stack writes its row, through the mesh's custom-resource provider), read-only on the xDS bucket (it only needs the CloudFormation templates), CloudFormation create/update/delete scoped to `mesh-svc-*` and `mesh-load-*` stacks, and the permissions those templates' resources need. The split matters: services own their registry rows and the transformer owns the generated config, so neither can corrupt the other's state.
+- **Service API Lambda role**: read-only on the service registry table (each service's own stack writes its row, through the mesh's custom-resource provider), read-only on the xDS bucket (it only needs the CloudFormation templates), CloudFormation create/update/delete scoped to `mesh-svc-*` and `mesh-load-*` stacks, the permissions those templates' resources need, and `s3:GetObject` on the command output bucket's `commands/` prefix, to return a command's whole output. The split matters: services own their registry rows and the transformer owns the generated config, so neither can corrupt the other's state.
 - **ECS execution role**: Standard `AmazonECSTaskExecutionRolePolicy` for image pull and log creation
+- **ECS host role**: the ECS and SSM managed policies, plus `s3:PutObject` and `s3:PutObjectAcl` on the command output bucket's `commands/` prefix, where the SSM agent writes a Run Command's output (it uploads with the `bucket-owner-full-control` ACL)
 
 ### Container Security
 
@@ -53,7 +54,8 @@ Principle of least privilege is applied to:
 **At rest:**
 - S3 xDS configuration bucket: Encrypted with SSE-S3 (AES-256)
 - Block Public Access enabled on all S3 buckets
-- S3 access logging enabled to a dedicated log bucket
+- S3 access logging for the xDS bucket, to a dedicated log bucket
+- Command output bucket (SSM Run Command output, which `/execute` reads when SSM cuts it at 24,000 characters): SSE-S3, ACLs disabled, objects expire after one day
 - Service registry table: DynamoDB encryption at rest (always on), point-in-time recovery enabled, no resource policy — reachable only through IAM by the two Lambda roles above
 
 **In transit:**

@@ -70,6 +70,8 @@ export class Mesh extends Construct {
   public readonly capacityProvider: ecs.AsgCapacityProvider;
   /** The registry writer, which a service declared in this stack must wait for. */
   public readonly registryWriter: Construct;
+  /** Where the hosts' SSM agent writes a command's whole output, under `prefix`. */
+  public readonly commandOutput: { bucket: s3.IBucket; prefix: string };
 
   private readonly _edgeProxy: MeshEdgeProxy;
 
@@ -131,6 +133,13 @@ export class Mesh extends Construct {
     // 2. HIGH: Security groups restrict network access (see clusterSg/taskSg above).
     //    Validate: verify only expected ports are reachable from outside the VPC.
     // 3. MEDIUM: Instance role scoped to ECS + SSM only — no broad admin access.
+    const instanceRole = new iam.Role(this, 'InstanceRole', {
+      assumedBy: new iam.ServicePrincipal('ec2.amazonaws.com'),
+      managedPolicies: [
+        iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AmazonEC2ContainerServiceforEC2Role'),
+        iam.ManagedPolicy.fromAwsManagedPolicyName('AmazonSSMManagedInstanceCore'),
+      ],
+    });
     const launchTemplate = new ec2.LaunchTemplate(this, 'LaunchTemplate', {
       instanceType: props.instanceType ?? new ec2.InstanceType('t3.medium'),
       // Cached in cdk.context.json, like the bastion's: the fleet's AMI changes
@@ -139,14 +148,27 @@ export class Mesh extends Construct {
       securityGroup: clusterSg,
       requireImdsv2: true,
       userData,
-      role: new iam.Role(this, 'InstanceRole', {
-        assumedBy: new iam.ServicePrincipal('ec2.amazonaws.com'),
-        managedPolicies: [
-          iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AmazonEC2ContainerServiceforEC2Role'),
-          iam.ManagedPolicy.fromAwsManagedPolicyName('AmazonSSMManagedInstanceCore'),
-        ],
-      }),
+      role: instanceRole,
     });
+
+    // SSM returns only the first 24,000 characters of a command's output, so
+    // the agent also writes all of it here. Private, and kept for a day.
+    const commandOutputBucket = new s3.Bucket(this, 'CommandOutputBucket', {
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      enforceSSL: true,
+      lifecycleRules: [{ expiration: cdk.Duration.days(1), abortIncompleteMultipartUploadAfter: cdk.Duration.days(1) }],
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+    });
+    this.commandOutput = { bucket: commandOutputBucket, prefix: 'commands' };
+    // The agent uploads with the bucket-owner-full-control ACL, which needs
+    // PutObjectAcl as well; with ACLs disabled, S3 accepts no other ACL.
+    instanceRole.addToPrincipalPolicy(new iam.PolicyStatement({
+      actions: ['s3:PutObject', 's3:PutObjectAcl'],
+      resources: [commandOutputBucket.arnForObjects(`${this.commandOutput.prefix}/*`)],
+    }));
 
     const asg = new autoscaling.AutoScalingGroup(this, 'AsgCapacity', {
       vpc,

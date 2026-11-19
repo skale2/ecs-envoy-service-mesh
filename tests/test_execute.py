@@ -1,5 +1,6 @@
 """execute picks the task a command runs on, and says which one it was."""
 import copy
+import io
 import json
 import os
 import sys
@@ -8,7 +9,8 @@ import types
 import pytest
 
 for var in ("SERVICE_TEMPLATE_URL", "NLB_SERVICE_TEMPLATE_URL", "ALB_SERVICE_TEMPLATE_URL",
-            "LOAD_TEMPLATE_URL", "DEMO_IMAGE", "LOAD_IMAGE", "REGISTRY_TABLE", "CLUSTER", "MESH_DOMAIN"):
+            "LOAD_TEMPLATE_URL", "DEMO_IMAGE", "LOAD_IMAGE", "REGISTRY_TABLE", "CLUSTER", "MESH_DOMAIN",
+            "COMMAND_OUTPUT_BUCKET", "COMMAND_OUTPUT_PREFIX"):
     os.environ.setdefault(var, "test")
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "service-api"))
@@ -202,3 +204,63 @@ def test_a_command_that_itself_says_not_running_is_not_run_twice(ecs, ssm):
                         "StandardErrorContent": "nginx is not running\n"})
     resp = handler.execute_command("envoy-b", "service nginx status")
     assert resp["statusCode"] == 200 and len(ssm.calls["send"]) == 1
+
+
+# --------------------------------------------------------------------------- output longer than SSM returns
+
+class FakeS3:
+    """GetObject with a Range, on one object, or one error."""
+
+    def __init__(self, body=b"", error=None):
+        self.body, self.error, self.calls = body, error, []
+
+    def get_object(self, Bucket, Key, Range):
+        self.calls.append((Bucket, Key, Range))
+        if self.error:
+            raise self.error
+        first, last = (int(n) for n in Range[len("bytes="):].split("-"))
+        return {"Body": io.BytesIO(self.body[first:last + 1])}
+
+
+def run(monkeypatch, ssm, s3, stdout):
+    monkeypatch.setattr(handler, "s3", s3)
+    ssm.answers.append({"Status": "Success", "ResponseCode": 0, "StandardOutputContent": stdout,
+                        "StandardErrorContent": "", "CommandId": "c", "InstanceId": "i-1"})
+    return json.loads(handler.execute_command("envoy-b", "curl -s localhost:9901/config_dump", SECOND)["body"])
+
+
+WHOLE = b'{"configs": [' + b'{"x": "' + b"y" * 60000 + b'"}]}'
+CUT = WHOLE[:23979].decode() + "\n--output truncated--"
+
+
+def test_a_cut_output_is_read_whole_from_the_command_output_bucket(monkeypatch, ssm):
+    s3 = FakeS3(WHOLE)
+    body = run(monkeypatch, ssm, s3, CUT)
+    assert body["stdout"] == WHOLE.decode()
+    assert s3.calls == [("test", "test/c/i-1/awsrunShellScript/0.awsrunShellScript/stdout", "bytes=0-1048576")]
+    sent = ssm.calls["send"][0]
+    assert (sent["OutputS3BucketName"], sent["OutputS3KeyPrefix"]) == ("test", "test")
+
+
+def test_a_short_output_comes_from_ssm_alone(monkeypatch, ssm):
+    s3 = FakeS3(b"never read")
+    assert run(monkeypatch, ssm, s3, "short\n")["stdout"] == "short\n"
+    assert s3.calls == []
+
+
+def test_if_the_bucket_cant_be_read_the_cut_output_comes_back_with_a_note(monkeypatch, ssm):
+    from botocore.exceptions import ClientError
+    s3 = FakeS3(error=ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "GetObject"))
+    stdout = run(monkeypatch, ssm, s3, CUT)["stdout"]
+    assert stdout.startswith(CUT) and "couldn't be read (AccessDenied)" in stdout
+
+
+def test_an_output_over_a_megabyte_is_cut_there_and_says_so(monkeypatch, ssm):
+    s3 = FakeS3(b"z" * (handler.MAX_OUTPUT_BYTES + 5000))
+    stdout = run(monkeypatch, ssm, s3, "z" * 23980 + "\n--output truncated--")["stdout"]
+    assert stdout == "z" * handler.MAX_OUTPUT_BYTES + f"\n--output cut at {handler.MAX_OUTPUT_BYTES} bytes--"
+
+
+def test_an_output_of_exactly_a_megabyte_is_not_marked_as_cut(monkeypatch, ssm):
+    s3 = FakeS3(b"z" * handler.MAX_OUTPUT_BYTES)
+    assert run(monkeypatch, ssm, s3, "z" * 24000)["stdout"] == "z" * handler.MAX_OUTPUT_BYTES

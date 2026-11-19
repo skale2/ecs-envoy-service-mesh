@@ -28,6 +28,8 @@ export interface MeshServiceApiProps {
   passRoleArns: string[];
   /** The default service image ("demo") and the load generator image. */
   images: { demo: string; load: string };
+  /** Where the hosts write a command's whole output, which /execute reads. */
+  commandOutput: { bucket: s3.IBucket; prefix: string };
 }
 
 /**
@@ -69,6 +71,8 @@ export class MeshServiceApi extends Construct {
         REGISTRY_TABLE: props.registryTable.tableName,
         CLUSTER: props.mesh.clusterName,
         MESH_DOMAIN: props.mesh.meshDomain,
+        COMMAND_OUTPUT_BUCKET: props.commandOutput.bucket.bucketName,
+        COMMAND_OUTPUT_PREFIX: props.commandOutput.prefix,
       },
     });
     // The templates it creates stacks from go up first, so the code never
@@ -182,6 +186,7 @@ export class MeshServiceApi extends Construct {
       'arn:aws:ssm:*::document/AWS-RunShellScript',
     ]);
     allow(['ssm:GetCommandInvocation'], ['*']);
+    allow(['s3:GetObject'], [props.commandOutput.bucket.arnForObjects(`${props.commandOutput.prefix}/*`)]);
 
     this.api = new apigw.RestApi(this, 'Api', {
       restApiName: 'mesh-service-api',

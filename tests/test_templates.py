@@ -55,7 +55,8 @@ def test_the_api_s_cpu_limits_are_the_templates():
     import sys
     sys.path.insert(0, os.path.join(HERE, "..", "service-api"))
     for var in ("SERVICE_TEMPLATE_URL", "NLB_SERVICE_TEMPLATE_URL", "ALB_SERVICE_TEMPLATE_URL", "LOAD_TEMPLATE_URL",
-                "DEMO_IMAGE", "LOAD_IMAGE", "REGISTRY_TABLE", "CLUSTER", "MESH_DOMAIN"):
+                "DEMO_IMAGE", "LOAD_IMAGE", "REGISTRY_TABLE", "CLUSTER", "MESH_DOMAIN",
+                "COMMAND_OUTPUT_BUCKET", "COMMAND_OUTPUT_PREFIX"):
         os.environ.setdefault(var, "test")
     os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
     import handler

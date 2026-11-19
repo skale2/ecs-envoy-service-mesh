@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 SERVICE_TEMPLATE_URL = os.environ["SERVICE_TEMPLATE_URL"]
 NLB_SERVICE_TEMPLATE_URL = os.environ["NLB_SERVICE_TEMPLATE_URL"]
@@ -60,6 +61,8 @@ NAMED_IMAGES = {"demo": DEMO_IMAGE, "perf": LOAD_IMAGE}
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
 CLUSTER = os.environ["CLUSTER"]
 MESH_DOMAIN = os.environ["MESH_DOMAIN"]
+COMMAND_OUTPUT_BUCKET = os.environ["COMMAND_OUTPUT_BUCKET"]
+COMMAND_OUTPUT_PREFIX = os.environ["COMMAND_OUTPUT_PREFIX"]
 DEFAULT_PORT = 8080
 # Most tasks one service or load test can have; the templates' DesiredCount
 # and Tasks parameters say the same.
@@ -75,6 +78,7 @@ cfn = boto3.client("cloudformation")
 ddb = boto3.client("dynamodb")
 ecs = boto3.client("ecs")
 logs = boto3.client("logs")
+s3 = boto3.client("s3")
 # A room of people runs commands at once, each polling for its result, so
 # SSM calls back off when throttled (standard retries: exponential, jittered).
 ssm = boto3.client("ssm", config=Config(retries={"mode": "standard", "max_attempts": 3}))
@@ -482,7 +486,7 @@ def execute_command(name, cmd, task_id=None):
         "service": name,
         "status": inv.get("Status", "Pending"),
         "exitCode": inv.get("ResponseCode"),
-        "stdout": inv.get("StandardOutputContent", ""),
+        "stdout": _stdout(inv),
         "stderr": inv.get("StandardErrorContent", ""),
         "task": _task_summary(task),
     })
@@ -510,6 +514,8 @@ def _run(task, cmd):
             DocumentName="AWS-RunShellScript",
             Parameters={"commands": [f"docker exec {app['runtimeId']} sh -c {quoted}"]},
             TimeoutSeconds=30,
+            OutputS3BucketName=COMMAND_OUTPUT_BUCKET,
+            OutputS3KeyPrefix=COMMAND_OUTPUT_PREFIX,
         )["Command"]["CommandId"]
     except ssm.exceptions.InvalidInstanceId:
         _forget_task(task)
@@ -540,6 +546,35 @@ def _run(task, cmd):
         _forget_task(task)
         return None
     return inv
+
+
+# SSM returns at most this much of a command's output, and marks the cut.
+SSM_OUTPUT_CHARS = 24000
+SSM_TRUNCATED = "--output truncated--"
+# The most of a command's output /execute returns.
+MAX_OUTPUT_BYTES = 1024 * 1024
+
+
+def _stdout(inv):
+    """The command's whole output, up to MAX_OUTPUT_BYTES.
+
+    SSM cuts what it returns at 24,000 characters; the host's agent writes all
+    of it to the command output bucket, so read that only when SSM has cut it.
+    """
+    stdout = inv.get("StandardOutputContent", "")
+    if len(stdout) < SSM_OUTPUT_CHARS and not stdout.rstrip().endswith(SSM_TRUNCATED):
+        return stdout
+    key = f"{COMMAND_OUTPUT_PREFIX}/{inv['CommandId']}/{inv['InstanceId']}/awsrunShellScript/0.awsrunShellScript/stdout"
+    try:
+        whole = s3.get_object(Bucket=COMMAND_OUTPUT_BUCKET, Key=key,
+                              Range=f"bytes=0-{MAX_OUTPUT_BYTES}")["Body"].read()  # one byte over says it's longer
+    except (ClientError, BotoCoreError) as e:
+        reason = e.response["Error"]["Code"] if isinstance(e, ClientError) else type(e).__name__
+        return (f"{stdout}\n--the whole output couldn't be read ({reason}); "
+                f"this is SSM's first {SSM_OUTPUT_CHARS} characters--")
+    if len(whole) > MAX_OUTPUT_BYTES:
+        return whole[:MAX_OUTPUT_BYTES].decode(errors="ignore") + f"\n--output cut at {MAX_OUTPUT_BYTES} bytes--"
+    return whole.decode(errors="replace")
 
 
 # ---------------------------------------------------------------------------
