@@ -9,7 +9,7 @@ Lambda never runs CDK.
   GET    /services/{name}           404 until the service is routable
   PATCH  /services/{name}           {tasks}
   DELETE /services/{name}
-  POST   /services/{name}/execute   {command}
+  POST   /services/{name}/execute   {command, task?}
 
   POST   /load/{target}             {tps, delayMs?, responseBytes?, requestBytes?, path?}
   GET    /load                      every test and its settings
@@ -23,7 +23,9 @@ sidecar, and a load balancer of the service's own in front), for comparing
 the mesh against the conventional setups. A load
 test runs as the service <target>-load, on as many tasks as its TPS needs,
 until it is deleted. Its delayMs and responseBytes are applied by whichever
-service ends the request's path, in the sample app.
+service ends the request's path, in the sample app. `task` on execute is a
+task ID (the last segment of its ARN) to run the command on, and the response
+names the task that ran it.
 
 Services are read from the registry table, which each service's own stack
 writes (Custom::MeshRegistryEntry), so nothing here can fall out of step with
@@ -60,6 +62,8 @@ MAX_TASKS = 200
 # stack into a 400.
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 PATH_RE = re.compile(r"^/[A-Za-z0-9/._-]*$")
+# An ECS task ID, the last segment of the task ARN.
+TASK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 cfn = boto3.client("cloudformation")
 ddb = boto3.client("dynamodb")
@@ -255,25 +259,55 @@ def delete_service(name):
     return _resp(202, {"name": name, "status": "DELETING"})
 
 
-def execute_command(name, cmd):
+def _pick_task(name, task_id):
+    """(task, None) for the task to run on, or (None, a 404 response).
+
+    With a task ID, exactly that task, if it is a running task of this
+    service. Without one, the service's first running task."""
+    if task_id is None:
+        try:
+            task_arns = ecs.list_tasks(cluster=CLUSTER, serviceName=f"service-{name}",
+                                       desiredStatus="RUNNING")["taskArns"]
+        except ecs.exceptions.ServiceNotFoundException:
+            return None, _resp(404, {"error": f"service '{name}' not found"})
+        if not task_arns:
+            return None, _resp(404, {"error": f"no running tasks for service '{name}'"})
+        return ecs.describe_tasks(cluster=CLUSTER, tasks=task_arns[:1])["tasks"][0], None
+
+    if not isinstance(task_id, str):
+        raise BadRequest("task must be a task ID")
+    tasks = ecs.describe_tasks(cluster=CLUSTER, tasks=[task_id])["tasks"] if TASK_ID_RE.match(task_id) else []
+    task = next((t for t in tasks if t["group"] == f"service:service-{name}"
+                 and t["lastStatus"] == t["desiredStatus"] == "RUNNING"), None)
+    if not task:
+        return None, _resp(404, {"error": f"task '{task_id}' is not a running task of service '{name}'"})
+    return task, None
+
+
+def _task_summary(task):
+    """{id, ip, az}: the task's ID, its own (awsvpc) private IP, and its zone."""
+    eni = next((a for a in task.get("attachments", []) if a["type"] == "ElasticNetworkInterface"), {})
+    details = {d["name"]: d["value"] for d in eni.get("details", [])}
+    return {"id": task["taskArn"].rsplit("/", 1)[-1],
+            "ip": details.get("privateIPv4Address"),
+            "az": task.get("availabilityZone")}
+
+
+def execute_command(name, cmd, task_id=None):
     """Run a shell command in a service's app container.
 
     On the EC2 launch type a container's runtimeId is its Docker container ID
     on the host, and the host runs the SSM agent. So: find the task's host and
     the app container's ID, then `docker exec` there through SSM SendCommand.
+    A caller that names a task gets that task every time; the response says
+    which task ran the command either way.
     """
     if not cmd:
         raise BadRequest("command is required")
 
-    try:
-        task_arns = ecs.list_tasks(cluster=CLUSTER, serviceName=f"service-{name}",
-                                   desiredStatus="RUNNING")["taskArns"]
-    except ecs.exceptions.ServiceNotFoundException:
-        return _resp(404, {"error": f"service '{name}' not found"})
-    if not task_arns:
-        return _resp(404, {"error": f"no running tasks for service '{name}'"})
-
-    task = ecs.describe_tasks(cluster=CLUSTER, tasks=task_arns[:1])["tasks"][0]
+    task, error = _pick_task(name, task_id)
+    if error:
+        return error
     app = next((c for c in task["containers"] if c["name"] == "app"), {})
     if not app.get("runtimeId"):
         return _resp(409, {"error": "app container not ready yet"})
@@ -308,6 +342,7 @@ def execute_command(name, cmd):
         "exitCode": inv.get("ResponseCode"),
         "stdout": inv.get("StandardOutputContent", ""),
         "stderr": inv.get("StandardErrorContent", ""),
+        "task": _task_summary(task),
     })
 
 
@@ -509,7 +544,7 @@ ROUTES = {
     ("GET", "/services/{name}"): lambda p, b: get_service(p["name"]),
     ("PATCH", "/services/{name}"): lambda p, b: scale_service(p["name"], b),
     ("DELETE", "/services/{name}"): lambda p, b: delete_service(p["name"]),
-    ("POST", "/services/{name}/execute"): lambda p, b: execute_command(p["name"], b.get("command")),
+    ("POST", "/services/{name}/execute"): lambda p, b: execute_command(p["name"], b.get("command"), b.get("task")),
     ("POST", "/load/{target}"): lambda p, b: create_load(p["target"], b),
     ("GET", "/load"): lambda p, b: list_loads(),
     ("GET", "/load/{target}"): lambda p, b: get_load(p["target"]),
