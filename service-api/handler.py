@@ -574,6 +574,25 @@ def _load_plan(tps, delay_ms, payload_bytes):
     return tasks, round(tps / tasks, 2), int(per_task)
 
 
+# What a mesh task's app container and its Envoy each reserve by default
+# (DEFAULT_CONTAINER_CPU in the CDK app), and the most each can: a task of two
+# and the metrics agent's 64 must fit on one 4096-unit host.
+CONTAINER_CPU, CONTAINER_CPU_MAX = 256, 2016
+
+
+def _generator_cpu(task_tps):
+    """The CPU units a generator's Fortio and its Envoy each reserve.
+
+    A generator uses about 200 + 0.45 units per TPS in all (measured on
+    t3.xlarge: 500 TPS ~ 400-630, 2,000 ~ 980-1,260, 4,000 ~ 1,500-2,070),
+    across the two and the metrics agent's 64. Reserving that is what keeps
+    busy generators from packing onto one host beside services. Never less
+    than a service reserves, rounded up to 32, and never more than fits a host.
+    """
+    each = math.ceil(max(0, 200 + 0.45 * task_tps - 64) / 2 / 32) * 32
+    return min(max(CONTAINER_CPU, each), CONTAINER_CPU_MAX)
+
+
 def _epoch(stamp):
     return datetime.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
 
@@ -673,11 +692,12 @@ def create_load(target, body):
         ResponseBytes=response,
         RequestBytes=request,
         Path=path,
+        ContainerCpu=_generator_cpu(task_tps),
     )
     if not created:
         return _resp(409, {"error": f"a load test against '{target}' is already running"})
     return _resp(202, {"target": target, "service": f"{target}-load", "tps": tps, "tasks": tasks,
-                       "taskTps": task_tps, "status": "STARTING"})
+                       "taskTps": task_tps, "taskCpu": 2 * _generator_cpu(task_tps) + 64, "status": "STARTING"})
 
 
 def _load_settings(stack):
@@ -688,6 +708,8 @@ def _load_settings(stack):
         "tps": int(p["Tps"]),
         "tasks": int(p.get("Tasks", 1)),
         "taskTps": float(p.get("TaskTps", p["Tps"])),
+        # The CPU units each generator task reserves: Fortio, Envoy and the agent.
+        "taskCpu": 2 * int(p.get("ContainerCpu", CONTAINER_CPU)) + 64,
         "delayMs": int(p["DelayMs"]),
         "responseBytes": int(p["ResponseBytes"]),
         "requestBytes": int(p["RequestBytes"]),

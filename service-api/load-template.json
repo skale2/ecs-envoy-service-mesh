@@ -98,6 +98,13 @@
     "ImageUri": {
       "Type": "String"
     },
+    "ContainerCpu": {
+      "Type": "Number",
+      "Default": 256,
+      "Description": "CPU units the app container and the Envoy sidecar each reserve",
+      "MaxValue": 2016,
+      "MinValue": 128
+    },
     "TargetPort": {
       "Type": "Number",
       "Default": 8080,
@@ -133,6 +140,16 @@
       "AllowedPattern": "/[A-Za-z0-9/._-]*"
     }
   },
+  "Conditions": {
+    "DefaultContainerCpu": {
+      "Fn::Equals": [
+        {
+          "Ref": "ContainerCpu"
+        },
+        "256"
+      ]
+    }
+  },
   "Resources": {
     "ServiceLogs205D48C6": {
       "Type": "AWS::Logs::LogGroup",
@@ -163,7 +180,15 @@
       "Properties": {
         "ContainerDefinitions": [
           {
-            "Cpu": 256,
+            "Cpu": {
+              "Fn::If": [
+                "DefaultContainerCpu",
+                256,
+                {
+                  "Ref": "ContainerCpu"
+                }
+              ]
+            },
             "DependsOn": [
               {
                 "Condition": "HEALTHY",
@@ -284,7 +309,15 @@
             ]
           },
           {
-            "Cpu": 256,
+            "Cpu": {
+              "Fn::If": [
+                "DefaultContainerCpu",
+                256,
+                {
+                  "Ref": "ContainerCpu"
+                }
+              ]
+            },
             "Environment": [
               {
                 "Name": "S3_BUCKET",

@@ -1,7 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { MeshService, meshRefFromSsm, DEFAULT_APP_PORT } from './mesh';
-import { DEFAULT_CONTAINER_CPU } from './mesh/constants';
+import { containerCpuParameter } from './container-cpu';
 
 export interface ServiceStackProps extends cdk.StackProps {
   /** Envoy sidecar (the default), or an NLB or ALB in front; see MeshServiceProps. */
@@ -58,22 +58,6 @@ export class ServiceStack extends cdk.Stack {
       type: 'String', default: 'none', description: 'The change this deploy makes',
     });
 
-    // CPU units for the app, and for Envoy if it has one, each: more only for
-    // a busy service. At the default the template names the default itself,
-    // so the task definition is exactly what it was before the parameter
-    // existed. The whole task must fit on one host, and a t3.xlarge has 4096:
-    // with a sidecar that is two of these and the metrics agent's 64.
-    const withSidecar = (props?.proxy ?? 'envoy') === 'envoy';
-    const containerCpu = new cdk.CfnParameter(this, 'ContainerCpu', {
-      type: 'Number', default: DEFAULT_CONTAINER_CPU, minValue: 128, maxValue: withSidecar ? 2016 : 4096,
-      description: withSidecar
-        ? 'CPU units the app container and the Envoy sidecar each reserve'
-        : 'CPU units the app container reserves',
-    });
-    const defaultCpu = new cdk.CfnCondition(this, 'DefaultContainerCpu', {
-      expression: cdk.Fn.conditionEquals(containerCpu.valueAsString, String(DEFAULT_CONTAINER_CPU)),
-    });
-
     new MeshService(this, 'Service', {
       mesh,
       serviceName: serviceName.valueAsString,
@@ -82,8 +66,8 @@ export class ServiceStack extends cdk.Stack {
       desiredCount: desiredCount.valueAsNumber,
       proxy: props?.proxy,
       revision: revision.valueAsString,
-      containerCpu: cdk.Token.asNumber(
-        cdk.Fn.conditionIf(defaultCpu.logicalId, DEFAULT_CONTAINER_CPU, containerCpu.valueAsNumber)),
+      // More only for a busy service.
+      containerCpu: containerCpuParameter(this, (props?.proxy ?? 'envoy') === 'envoy'),
     });
 
     new cdk.CfnOutput(this, 'ServiceHostname', {

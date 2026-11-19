@@ -6,7 +6,8 @@ import os
 import pytest
 
 HERE = os.path.dirname(__file__)
-TEMPLATES = ["service-template.json", "nlb-service-template.json", "alb-service-template.json"]
+TEMPLATES = ["service-template.json", "nlb-service-template.json", "alb-service-template.json", "load-template.json"]
+WITH_SIDECAR = ("service-template.json", "load-template.json")
 
 
 def task_definition(template):
@@ -32,7 +33,7 @@ def test_at_the_default_each_container_s_cpu_is_the_literal_it_always_was(templa
     # An int, not the string a Number parameter's Ref gives: CloudFormation
     # compares resolved values, and a string would replace the task definition.
     assert all(type(v) is int for v in cpus.values())
-    assert cpus == ({"app": 256, "envoy": 256, "cw-agent": 64} if template == "service-template.json" else {"app": 256})
+    assert cpus == ({"app": 256, "envoy": 256, "cw-agent": 64} if template in WITH_SIDECAR else {"app": 256})
 
 
 @pytest.mark.parametrize("template", TEMPLATES)
@@ -45,5 +46,18 @@ def test_otherwise_the_app_and_envoy_take_the_parameter(template):
 def test_a_task_too_big_for_a_host_is_refused():
     caps = {f: json.load(open(os.path.join(HERE, "..", "service-api", f)))["Parameters"]["ContainerCpu"]["MaxValue"]
             for f in TEMPLATES}
-    assert 2 * caps["service-template.json"] + 64 == 4096
+    assert 2 * caps["service-template.json"] + 64 == 2 * caps["load-template.json"] + 64 == 4096
     assert caps["nlb-service-template.json"] == caps["alb-service-template.json"] == 4096
+
+
+
+def test_the_api_s_cpu_limits_are_the_templates():
+    import sys
+    sys.path.insert(0, os.path.join(HERE, "..", "service-api"))
+    for var in ("SERVICE_TEMPLATE_URL", "NLB_SERVICE_TEMPLATE_URL", "ALB_SERVICE_TEMPLATE_URL", "LOAD_TEMPLATE_URL",
+                "DEMO_IMAGE", "LOAD_IMAGE", "REGISTRY_TABLE", "CLUSTER", "MESH_DOMAIN"):
+        os.environ.setdefault(var, "test")
+    os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
+    import handler
+    p = json.load(open(os.path.join(HERE, "..", "service-api", "load-template.json")))["Parameters"]["ContainerCpu"]
+    assert (handler.CONTAINER_CPU, handler.CONTAINER_CPU_MAX) == (p["Default"], p["MaxValue"])

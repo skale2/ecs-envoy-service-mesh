@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { MeshService, meshRefFromSsm, DEFAULT_APP_PORT } from './mesh';
+import { containerCpuParameter } from './container-cpu';
 
 /**
  * The CloudFormation template behind `POST /load/{target}`.
@@ -37,6 +38,9 @@ export class LoadStack extends cdk.Stack {
       }).valueAsNumber,
       appImage: param('ImageUri', { type: 'String' }),
       routable: false,
+      // A generator works its Fortio and its Envoy in step with its TPS, so the
+      // API sizes this from it (_generator_cpu in service-api/handler.py).
+      containerCpu: containerCpuParameter(this, true),
       appEnvironment: {
         LOAD_TARGET: target,
         TARGET_PORT: number('TargetPort', 65535, DEFAULT_APP_PORT),

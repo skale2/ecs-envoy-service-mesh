@@ -495,3 +495,21 @@ def test_a_row_deleted_while_its_stack_starts_stays_deleted(mesh, monkeypatch):
     monkeypatch.setattr(mesh.cfn, "create_stack", create_after_the_row_went)
     api("POST", "one")
     assert row(mesh) is None
+
+
+
+# --------------------------------------------------------------------------- load generators' CPU
+
+@pytest.mark.parametrize("task_tps, each", [(100, 256), (500, 256), (2000, 544), (4000, 992), (20000, 2016)])
+def test_a_generator_reserves_cpu_in_step_with_its_tps(task_tps, each):
+    assert handler._generator_cpu(task_tps) == each
+    assert 2 * each + 64 <= 4096
+
+
+def test_a_load_test_s_generators_reserve_what_their_tps_needs(mesh):
+    ready_service(mesh)
+    resp = handler.create_load("mx-a", {"tps": 8000})
+    body = json.loads(resp["body"])
+    params = mesh.cfn.calls[-1][2]
+    assert (resp["statusCode"], body["tasks"], body["taskTps"]) == (202, 2, 4000.0)
+    assert params["ContainerCpu"] == "992" and body["taskCpu"] == 2048
