@@ -49,7 +49,10 @@ class FakeCfn:
 
     def update_stack(self, StackName, TemplateURL, Parameters):
         stack = self.stacks[StackName]
-        if stack["StackStatus"].endswith("_IN_PROGRESS"):
+        state = stack["StackStatus"]
+        # The states CloudFormation refuses an update in.
+        if state.endswith("_IN_PROGRESS") or state.startswith(("ROLLBACK_", "DELETE_")) or state in (
+                "CREATE_FAILED", "UPDATE_ROLLBACK_FAILED"):
             raise ClientError({"Error": {"Code": "ValidationError",
                                          "Message": f"Stack is in {stack['StackStatus']} state and can not be updated."}},
                               "UpdateStack")
@@ -58,6 +61,7 @@ class FakeCfn:
                for p in Parameters}
         self.calls.append(("update", StackName, {p["ParameterKey"]: p.get("ParameterValue", "<previous>")
                                                  for p in Parameters}))
+        stack["previous"] = stack["Parameters"]
         stack["Parameters"] = [{"ParameterKey": k, "ParameterValue": v} for k, v in new.items()]
         stack["StackStatus"] = "UPDATE_IN_PROGRESS"
 
@@ -90,6 +94,7 @@ def mesh(monkeypatch):
         for module in (handler, status, transformer):
             monkeypatch.setattr(module, "REGISTRY_TABLE", "registry")
         monkeypatch.setattr(handler, "_task_counts", lambda names: {})
+        monkeypatch.setattr(handler, "NAMED_IMAGES", {"demo": "demo-uri", "perf": "perf-uri"})
         monkeypatch.setattr(aws_io, "dynamodb", ddb)
         yield types.SimpleNamespace(ddb=ddb, cfn=cfn)
 
@@ -108,18 +113,22 @@ def api(method, path, body=None, name="mx-a"):
 
 
 def stack_says(mesh, stack_status, events=()):
-    """The stack moves to `stack_status`, and CloudFormation tells EventBridge."""
-    mesh.cfn.stacks["mesh-svc-mx-a"]["StackStatus"] = stack_status
+    """The stack moves to `stack_status`, and CloudFormation tells EventBridge.
+    A rolled-back update is back on its previous parameters."""
+    stack = mesh.cfn.stacks["mesh-svc-mx-a"]
+    stack["StackStatus"] = stack_status
+    if stack_status == "UPDATE_ROLLBACK_COMPLETE":
+        stack["Parameters"] = stack["previous"]
     mesh.cfn.events[STACK_ID] = list(events)
     status.handler({"detail": {"stack-id": STACK_ID, "status-details": {"status": stack_status}}}, None)
 
 
-def registry_entry_runs(mesh, proxy="envoy", address=None):
-    """The stack's last resource: the registry entry's UpdateItem, exactly as
-    the synthesized template has CloudFormation make it."""
+def registry_entry_runs(mesh, proxy="envoy", address=None, action="Update"):
+    """The stack's registry entry, exactly as the synthesized template has
+    CloudFormation call it: its Update (READY) or its Delete (DELETING)."""
     template = {"envoy": "service-template.json", "nlb": "nlb-service-template.json"}[proxy]
     resources = json.load(open(os.path.join(HERE, "..", "service-api", template)))["Resources"]
-    update = next(r for r in resources.values() if r["Type"] == "Custom::MeshRegistryEntry")["Properties"]["Update"]
+    update = next(r for r in resources.values() if r["Type"] == "Custom::MeshRegistryEntry")["Properties"][action]
     params = {p["ParameterKey"]: p["ParameterValue"] for p in mesh.cfn.stacks["mesh-svc-mx-a"]["Parameters"]}
     refs = {"MeshregistryTable": "registry", **params}
 
@@ -133,7 +142,11 @@ def registry_entry_runs(mesh, proxy="envoy", address=None):
         return x
     call = json.loads(resolve(update))
     assert call["action"] == "updateItem"
-    mesh.ddb.update_item(**call["parameters"])
+    try:
+        mesh.ddb.update_item(**call["parameters"])
+    except ClientError as e:
+        if e.response["Error"]["Code"] not in call.get("ignoreErrorCodesMatching", ""):
+            raise
 
 
 def routed(mesh):
@@ -147,7 +160,7 @@ def test_a_create_is_listed_creating_at_once_and_ready_when_its_stack_finishes(m
     assert api("POST", "one", {"tasks": 2}) == (202, {"name": "mx-a", "hostname": "mx-a.test", "proxy": "envoy",
                                                      "status": "CREATING"})
     r = row(mesh)
-    assert (r["status"], r["tasks"], r["image"], r["proxy"], r["stackId"]) == ("CREATING", "2", "demo", "envoy", STACK_ID)
+    assert (r["status"], r["tasks"], r["image"], r["proxy"], r["stackId"]) == ("CREATING", "2", "demo-uri", "envoy", STACK_ID)
     assert r["by"] == "arn:aws:iam::123456789012:user/tester" and r["requestedAt"].endswith("Z")
     assert mesh.cfn.calls[0][2]["Revision"]
     assert api("GET", "one")[1]["status"] == "CREATING" and routed(mesh) == []
@@ -201,9 +214,9 @@ def ready_service(mesh, **body):
 def test_a_post_on_an_existing_name_updates_it(mesh):
     ready_service(mesh, tasks=1)
     code, body = api("POST", "one", {"tasks": 3, "image": "perf"})
-    assert (code, body) == (202, {"name": "mx-a", "image": "test", "tasks": 3, "status": "UPDATING"})
+    assert (code, body) == (202, {"name": "mx-a", "image": "perf-uri", "tasks": 3, "status": "UPDATING"})
     params = mesh.cfn.calls[-1][2]
-    assert (params["DesiredCount"], params["ImageUri"], params["AppPort"]) == ("3", "test", "<previous>")
+    assert (params["DesiredCount"], params["ImageUri"], params["AppPort"]) == ("3", "perf-uri", "<previous>")
     assert params["Revision"] != mesh.cfn.calls[0][2]["Revision"]
     assert (row(mesh)["status"], row(mesh)["tasks"]) == ("UPDATING", "3") and routed(mesh) == ["mx-a"]
 
@@ -246,15 +259,32 @@ def test_an_update_that_rolls_back_is_still_ready_and_says_why(mesh):
          "ResourceStatus": "UPDATE_IN_PROGRESS", "ResourceStatusReason": "User Initiated"}])
     body = api("GET", "one")[1]
     assert body["status"] == "READY" and body["reason"] == "the last change failed: Service: tasks failed to start"
-    assert routed(mesh) == ["mx-a"]
+    assert (row(mesh)["tasks"], row(mesh)["port"]) == ("1", "8080") and routed(mesh) == ["mx-a"]
 
 
-def test_a_delete_is_deleting_then_gone(mesh):
+def test_a_delete_is_deleting_until_the_stack_is_gone(mesh):
     ready_service(mesh)
     stack_says(mesh, "DELETE_IN_PROGRESS")
     assert row(mesh)["status"] == "DELETING" and routed(mesh) == []
+    registry_entry_runs(mesh, action="Delete")  # the stack deletes its entry first, the ECS service after
+    assert api("GET", "one")[1]["status"] == "DELETING"
     stack_says(mesh, "DELETE_COMPLETE")
     assert row(mesh) is None and api("GET", "one")[0] == 404
+
+
+def test_a_lost_delete_complete_is_swept_up(mesh):
+    ready_service(mesh)
+    stack_says(mesh, "DELETE_IN_PROGRESS")
+    mesh.cfn.stacks["mesh-svc-mx-a"]["StackStatus"] = "DELETE_COMPLETE"  # and its event never arrives
+    status.handler({"source": "aws.events", "detail-type": "Scheduled Event"}, None)
+    assert row(mesh) is None
+
+
+def test_the_entry_s_delete_never_makes_a_row(mesh):
+    api("POST", "one")
+    mesh.ddb.delete_item(TableName="registry", Key={"name": {"S": "mx-a"}})
+    registry_entry_runs(mesh, action="Delete")
+    assert row(mesh) is None
 
 
 def test_an_old_stack_s_late_delete_leaves_a_new_service_of_the_same_name(mesh):
@@ -289,3 +319,114 @@ def test_a_load_balanced_service_without_its_address_gets_no_cluster(mesh, monke
     monkeypatch.setattr(transformer, "generate_and_upload", lambda services: written.update(services))
     transformer.handler({}, None)
     assert sorted(written) == ["lb2"]
+
+
+# --------------------------------------------------------------------------- review repros
+
+def nlb_ready(mesh):
+    api("POST", "one", {"proxy": "nlb"})
+    stack_says(mesh, "CREATE_IN_PROGRESS")
+    registry_entry_runs(mesh, proxy="nlb", address="lb.example")
+    stack_says(mesh, "CREATE_COMPLETE")
+
+
+def balanced(mesh):
+    services = {n: s for n, s in aws_io.read_registry("registry").items() if transformer.routable(s)}
+    return transformer.load_balancer_addresses(services)
+
+
+def test_a_port_change_routes_only_once_the_stack_has_moved_the_listener_and_a_failed_one_never(mesh):
+    nlb_ready(mesh)
+    assert balanced(mesh) == {"mx-a": ("lb.example", 8080)}
+    api("POST", "one", {"port": 9090, "image": "perf"})
+    stack_says(mesh, "UPDATE_IN_PROGRESS")
+    assert balanced(mesh) == {"mx-a": ("lb.example", 8080)}  # the listener hasn't moved yet
+    stack_says(mesh, "UPDATE_ROLLBACK_IN_PROGRESS")
+    stack_says(mesh, "UPDATE_ROLLBACK_COMPLETE", events=[
+        {"ResourceType": "AWS::ECS::Service", "LogicalResourceId": "Service", "ResourceStatus": "UPDATE_FAILED",
+         "ResourceStatusReason": "ECS Deployment Circuit Breaker was triggered"},
+        {"ResourceType": "AWS::CloudFormation::Stack", "LogicalResourceId": "mesh-svc-mx-a",
+         "ResourceStatus": "UPDATE_IN_PROGRESS", "ResourceStatusReason": "User Initiated"}])
+    r = row(mesh)
+    assert (r["status"], r["port"], r["image"]) == ("READY", "8080", "demo-uri")
+    assert balanced(mesh) == {"mx-a": ("lb.example", 8080)}
+
+    api("POST", "one", {"port": 9090})
+    stack_says(mesh, "UPDATE_IN_PROGRESS")
+    registry_entry_runs(mesh, proxy="nlb", address="lb.example")
+    stack_says(mesh, "UPDATE_COMPLETE")
+    assert balanced(mesh) == {"mx-a": ("lb.example", 9090)}
+
+
+def test_an_old_stack_s_delete_complete_during_a_re_create_leaves_the_new_row(mesh, monkeypatch):
+    mesh.cfn.stacks["old"] = {"StackName": "old", "StackId": OTHER_ID, "StackStatus": "DELETE_COMPLETE", "Parameters": []}
+    real = mesh.cfn.create_stack
+
+    def create_while_the_old_delete_lands(**kw):
+        status.handler({"detail": {"stack-id": OTHER_ID, "status-details": {"status": "DELETE_COMPLETE"}}}, None)
+        return real(**kw)
+    monkeypatch.setattr(mesh.cfn, "create_stack", create_while_the_old_delete_lands)
+    assert api("POST", "one")[0] == 202
+    r = row(mesh)
+    assert (r["status"], r["stackId"], r["image"]) == ("CREATING", STACK_ID, "demo-uri")
+    assert api("GET", "list")[0] == 200 and api("GET", "one")[0] == 200
+
+
+def test_a_partial_row_lists_rather_than_failing(mesh):
+    mesh.ddb.put_item(TableName="registry", Item={"name": {"S": "mx-a"}, "stackId": {"S": STACK_ID}})
+    assert api("GET", "list")[0] == 200 and api("GET", "one")[1]["port"] is None
+
+
+def test_a_post_while_the_first_is_starting_its_stack_is_told_to_wait(mesh, monkeypatch):
+    real = mesh.cfn.create_stack
+    second = {}
+
+    def create_and_second_post(**kw):
+        second["resp"] = api("POST", "one", {"tasks": 2})
+        return real(**kw)
+    monkeypatch.setattr(mesh.cfn, "create_stack", create_and_second_post)
+    api("POST", "one")
+    assert second["resp"][0] == 409 and "still being created" in second["resp"][1]["error"]
+
+
+def test_a_failed_create_can_only_be_deleted(mesh):
+    api("POST", "one")
+    stack_says(mesh, "CREATE_FAILED")
+    for body in ({}, {"tasks": 2}):
+        code, out = api("POST", "one", body)
+        assert code == 409 and "delete it and create it again" in out["error"]
+    assert api("PATCH", "one", {"tasks": 2})[0] == 409
+
+
+def test_a_post_on_a_deleting_service_is_refused(mesh):
+    ready_service(mesh)
+    stack_says(mesh, "DELETE_IN_PROGRESS")
+    code, out = api("POST", "one", {})
+    assert code == 409 and "being deleted" in out["error"]
+
+
+def test_a_load_test_needs_its_target_ready(mesh):
+    api("POST", "one")
+    resp = handler.create_load("mx-a", {"tps": 10})
+    assert (resp["statusCode"], json.loads(resp["body"])["error"]) == (
+        409, "service 'mx-a' is CREATING; a load test needs it READY")
+
+
+def test_the_row_s_image_is_what_the_stack_runs(mesh):
+    api("POST", "one", {"image": "demo"})
+    stack_says(mesh, "CREATE_IN_PROGRESS"); registry_entry_runs(mesh); stack_says(mesh, "CREATE_COMPLETE")
+    assert row(mesh)["image"] == "demo-uri"
+    assert api("POST", "one", {"image": "perf"})[0] == 202 and row(mesh)["image"] == "perf-uri"
+    stack_says(mesh, "UPDATE_IN_PROGRESS"); registry_entry_runs(mesh); stack_says(mesh, "UPDATE_COMPLETE")
+    assert api("POST", "one", {"image": ""})[1]["image"] == "demo-uri"
+
+
+def test_an_upsert_whose_row_went_meanwhile_is_a_409(mesh):
+    assert handler.update_service("mx-a", {"tasks": 2})["statusCode"] == 409
+
+
+def test_a_rollback_with_no_failed_resource_still_says_why(mesh):
+    ready_service(mesh)
+    api("PATCH", "one", {"tasks": 4})
+    stack_says(mesh, "UPDATE_ROLLBACK_COMPLETE", events=[])
+    assert row(mesh)["reason"] == "the last change failed: rolled back"

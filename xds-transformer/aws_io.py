@@ -25,7 +25,7 @@ def read_registry(table):
             "port": int(item["port"]["N"]) if "port" in item else None,
             "address": item.get("address", {}).get("S"),
             "proxy": item.get("proxy", {}).get("S", "envoy"),
-            # Rows written before services had a status were all ready.
+            # A row without a status is READY: older templates write none.
             "status": item.get("status", {}).get("S", "READY"),
         }
     return services

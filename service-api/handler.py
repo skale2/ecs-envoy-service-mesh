@@ -77,7 +77,7 @@ ecs = boto3.client("ecs")
 logs = boto3.client("logs")
 # A room of people runs commands at once, each polling for its result, so
 # SSM calls back off when throttled (standard retries: exponential, jittered).
-ssm = boto3.client("ssm", config=Config(retries={"mode": "standard", "max_attempts": 6}))
+ssm = boto3.client("ssm", config=Config(retries={"mode": "standard", "max_attempts": 3}))
 pool = ThreadPoolExecutor(max_workers=8)
 
 
@@ -109,10 +109,10 @@ def _int(body, key, default, lo, hi):
 def _create_stack(stack_name, template_url, **params):
     """CreateStack; its stack ID, or None if the stack already exists.
 
-    This is also the duplicate check: stack names are unique per account, so
-    two simultaneous creates of one name cannot both win. Failed stacks are
-    kept (OnFailure=DO_NOTHING) so their events can be read; deleting the
-    service or load test cleans them up.
+    For a load test this is the duplicate check: stack names are unique per
+    account, so two simultaneous starts of one name cannot both win. Failed
+    stacks are kept (OnFailure=DO_NOTHING) so their events can be read;
+    deleting the service or load test cleans them up.
     """
     try:
         return cfn.create_stack(
@@ -140,10 +140,10 @@ def _service(item, counts):
     name = item["name"]["S"]
     service = {
         "name": name,
-        "port": int(item["port"]["N"]),
+        "port": int(item["port"]["N"]) if "port" in item else None,
         "hostname": f"{name}.{MESH_DOMAIN}",
         "proxy": _proxy(item),
-        # Rows written before services had a status were all ready.
+        # A row without a status is READY: older templates write none.
         "status": item.get("status", {}).get("S", "READY"),
         "tasks": counts.get(name),
     }
@@ -205,7 +205,7 @@ def create_service(name, body, by):
     proxy = body.get("proxy") or "envoy"
     if proxy not in PROXIES:
         raise BadRequest(f"proxy must be one of {', '.join(PROXIES)}")
-    image = body.get("image") or "demo"
+    image = NAMED_IMAGES.get(body.get("image") or "demo", body.get("image"))
     port = _int(body, "port", DEFAULT_PORT, 1, 65535)
     tasks = _int(body, "tasks", 1, 1, MAX_TASKS)
     at = _now()
@@ -224,7 +224,7 @@ def create_service(name, body, by):
     try:
         stack_id = _create_stack(
             f"mesh-svc-{name}", _template(proxy),
-            ServiceName=name, ImageUri=NAMED_IMAGES.get(image, image),
+            ServiceName=name, ImageUri=image,
             AppPort=port, DesiredCount=tasks, Revision=_revision(),
         )
     except Exception:
@@ -234,8 +234,14 @@ def create_service(name, body, by):
         # A stack of this name with no row: one still being deleted.
         _forget(name, at)
         return _resp(409, {"error": f"service '{name}' is still being deleted; try again once it is gone"})
-    ddb.update_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}, UpdateExpression="SET #stackId = :id",
-                    ExpressionAttributeNames={"#stackId": "stackId"}, ExpressionAttributeValues={":id": {"S": stack_id}})
+    try:
+        # Only onto this request's own row: never one that went meanwhile.
+        ddb.update_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}, UpdateExpression="SET #stackId = :id",
+                        ConditionExpression="#at = :at",
+                        ExpressionAttributeNames={"#stackId": "stackId", "#at": "requestedAt"},
+                        ExpressionAttributeValues={":id": {"S": stack_id}, ":at": {"S": at}})
+    except ddb.exceptions.ConditionalCheckFailedException:
+        pass
     return _resp(202, {"name": name, "hostname": f"{name}.{MESH_DOMAIN}", "proxy": proxy, "status": "CREATING"})
 
 
@@ -249,12 +255,14 @@ def update_service(name, body):
     """POST on an existing name: change its image, port or tasks, whichever
     the body gives. Its proxy is what kind of service it is, so that stays."""
     row = _registry_row(name)
+    if not row:
+        return _resp(409, {"error": f"service '{name}' changed while this request ran; try again"})
     if body.get("proxy") and body["proxy"] != _proxy(row):
         return _resp(409, {"error": f"service '{name}' runs with proxy {_proxy(row)}; "
                                     "delete it first to change its proxy"})
     changes = {}
     if "image" in body:
-        changes["ImageUri"] = NAMED_IMAGES.get(body["image"], body["image"])
+        changes["ImageUri"] = NAMED_IMAGES.get(body["image"] or "demo", body["image"])
     if "port" in body:
         changes["AppPort"] = _int(body, "port", None, 1, 65535)
     if "tasks" in body:
@@ -288,13 +296,32 @@ def scale_service(name, body):
     return _update_stack(name, row, {"DesiredCount": _int(body, "tasks", None, 1, MAX_TASKS)})
 
 
-_ROW_FIELD = {"ImageUri": ("image", "S"), "AppPort": ("port", "N"), "DesiredCount": ("tasks", "N")}
+def _unchangeable(name, row):
+    """A 409 for a service whose stack can't take an update now, or None."""
+    status = row.get("status", {}).get("S", "READY")
+    reason = row.get("reason", {}).get("S")
+    if status == "CREATING":
+        return _resp(409, {"error": f"service '{name}' is still being created; try again once it is READY"})
+    if status == "DELETING":
+        return _resp(409, {"error": f"service '{name}' is being deleted; create it again once it is gone"})
+    if status == "FAILED":
+        return _resp(409, {"error": f"service '{name}' failed ({reason}); delete it and create it again"})
+    return None
+
+
+# What the API records of a change it asks for. The port is not among them:
+# callers are sent to a service's port only once its stack has moved it, so
+# only the stack's registry entry (and status.py, from the stack) writes it.
+_ROW_FIELD = {"ImageUri": ("image", "S"), "DesiredCount": ("tasks", "N")}
 
 
 def _update_stack(name, row, changes):
     """Update the service's own stack onto the current template with `changes`,
     so CloudFormation stays the one record of what a service is, and mark it
     UPDATING. Its registry entry makes it READY again at the end."""
+    refused = _unchangeable(name, row)
+    if refused:
+        return refused
     stack = _stack(f"mesh-svc-{name}")
     if not stack:
         # Declared in CDK: its resources live in the mesh stack, out of reach.
@@ -317,7 +344,7 @@ def _update_stack(name, row, changes):
             return _resp(409, {"error": f"service '{name}' can't change now ({stack['StackStatus']}); "
                                         "try again once it is READY"})
         raise
-    fields = {_ROW_FIELD[k]: str(v) for k, v in changes.items()}
+    fields = {_ROW_FIELD[k]: str(v) for k, v in changes.items() if k in _ROW_FIELD}
     try:
         # Unless its registry entry has already reported this very change.
         ddb.update_item(
@@ -332,7 +359,7 @@ def _update_stack(name, row, changes):
         )
     except ddb.exceptions.ConditionalCheckFailedException:
         pass
-    summary = {f: (int(v) if t == "N" else v) for (f, t), v in fields.items()}
+    summary = {_ROW_FIELD.get(k, ("port", "N"))[0]: v for k, v in changes.items()}
     return _resp(202, {"name": name, **summary, "status": "UPDATING"})
 
 
@@ -504,7 +531,8 @@ def _run(task, cmd):
             continue
         if inv["Status"] in ("Success", "Failed", "Cancelled", "TimedOut"):
             break
-    if "No such container" in inv.get("StandardErrorContent", ""):
+    # Docker's word for a container that has stopped, or been removed since.
+    if re.search(r"No such container|is not running", inv.get("StandardErrorContent", ""), re.IGNORECASE):
         _forget_task(task)
         return None
     return inv
@@ -616,6 +644,9 @@ def create_load(target, body):
     row = _registry_row(target) if NAME_RE.match(target) else None
     if not row:
         return _resp(404, {"error": f"service '{target}' is not in the mesh"})
+    status = row.get("status", {}).get("S", "READY")
+    if status not in ("READY", "UPDATING") or "port" not in row:
+        return _resp(409, {"error": f"service '{target}' is {status}; a load test needs it READY"})
     path = body.get("path", "/")
     if not isinstance(path, str) or not PATH_RE.match(path):
         raise BadRequest("path must be a URL path, like /forward/predict")

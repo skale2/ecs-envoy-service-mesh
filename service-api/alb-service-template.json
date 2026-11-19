@@ -505,7 +505,7 @@
           "Fn::Join": [
             "",
             [
-              "{\"service\":\"DynamoDB\",\"action\":\"deleteItem\",\"parameters\":{\"TableName\":\"",
+              "{\"service\":\"DynamoDB\",\"action\":\"updateItem\",\"parameters\":{\"TableName\":\"",
               {
                 "Ref": "MeshregistryTable"
               },
@@ -513,11 +513,11 @@
               {
                 "Ref": "ServiceName"
               },
-              "\"}}},\"physicalResourceId\":{\"id\":\"",
+              "\"}},\"UpdateExpression\":\"SET #status = :deleting\",\"ConditionExpression\":\"attribute_exists(#name)\",\"ExpressionAttributeNames\":{\"#status\":\"status\",\"#name\":\"name\"},\"ExpressionAttributeValues\":{\":deleting\":{\"S\":\"DELETING\"}}},\"physicalResourceId\":{\"id\":\"",
               {
                 "Ref": "ServiceName"
               },
-              "\"}}"
+              "\"},\"ignoreErrorCodesMatching\":\"ConditionalCheckFailedException\"}"
             ]
           ]
         },

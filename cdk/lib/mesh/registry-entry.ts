@@ -41,12 +41,13 @@ export class MeshRegistryEntry extends Construct {
     super(scope, id);
 
     const key = { name: { S: props.serviceName } };
-    const sdkCall = (action: string, parameters: object) =>
+    const sdkCall = (action: string, parameters: object, ignoreErrorCodesMatching?: string) =>
       cdk.Stack.of(this).toJsonString({
         service: 'DynamoDB',
         action,
         parameters,
         physicalResourceId: { id: props.serviceName },
+        ...(ignoreErrorCodesMatching && { ignoreErrorCodesMatching }),
       });
 
     const fields: Record<string, object> = {
@@ -74,7 +75,19 @@ export class MeshRegistryEntry extends Construct {
         // service is READY, at its current port and address.
         Create: ready,
         Update: ready,
-        Delete: sdkCall('deleteItem', { TableName: props.tableName, Key: key }),
+        // A service the API manages stays listed, DELETING, until its stack
+        // is gone, when status.py removes the row. The mesh stack's own
+        // services have nothing following their stack, so theirs goes now.
+        Delete: props.revision !== undefined
+          ? sdkCall('updateItem', {
+            TableName: props.tableName,
+            Key: key,
+            UpdateExpression: 'SET #status = :deleting',
+            ConditionExpression: 'attribute_exists(#name)',
+            ExpressionAttributeNames: { '#status': 'status', '#name': 'name' },
+            ExpressionAttributeValues: { ':deleting': { S: 'DELETING' } },
+          }, 'ConditionalCheckFailedException')
+          : sdkCall('deleteItem', { TableName: props.tableName, Key: key }),
         InstallLatestAwsSdk: false,
       },
     });

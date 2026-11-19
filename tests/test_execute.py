@@ -185,3 +185,13 @@ def test_task_counts_come_from_side_by_side_batches(monkeypatch):
     monkeypatch.setattr(handler, "ecs", Ecs())
     counts = handler._task_counts(names)
     assert sorted(asked) == [3, 10, 10] and counts["s22"] == {"desired": 2, "running": 1} and len(counts) == 23
+
+
+def test_a_pinned_task_stopped_since_it_was_cached_is_a_404(ecs, ssm):
+    handler.execute_command("envoy-b", "hostname", SECOND)
+    ecs.tasks[SECOND]["lastStatus"] = ecs.tasks[SECOND]["desiredStatus"] = "STOPPED"
+    # What docker says of a stopped container ECS hasn't cleaned up yet (3 h by default).
+    ssm.answers.append({"Status": "Failed", "ResponseCode": 1, "StandardOutputContent": "",
+                        "StandardErrorContent": "Error response from daemon: Container a7286 is not running"})
+    assert handler.execute_command("envoy-b", "hostname", SECOND)["statusCode"] == 404
+    assert SECOND not in handler._tasks

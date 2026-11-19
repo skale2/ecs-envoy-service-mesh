@@ -91,8 +91,8 @@ export class MeshControlPlane extends Construct {
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
     });
 
-    // A registry row is a CloudFormation resource of the service's own stack,
-    // so a rollback or a DeleteStack removes it. This AwsCustomResource exists
+    // A service's stack makes its registry row READY through a registry entry,
+    // a custom resource of the stack's own. This AwsCustomResource exists
     // to create the custom-resource provider every stack writes rows through;
     // per-service stacks have no assets of their own, so they use it by ARN.
     // Its own call, a DescribeTable, does nothing.
@@ -105,7 +105,7 @@ export class MeshControlPlane extends Construct {
       },
       policy: cr.AwsCustomResourcePolicy.fromStatements([
         new iam.PolicyStatement({
-          // PutItem for stacks still on a template from before rows had a status.
+          // PutItem for stacks on an older template, whose entry puts its row.
           actions: ['dynamodb:DescribeTable', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
           resources: [this.registryTable.tableArn],
         }),

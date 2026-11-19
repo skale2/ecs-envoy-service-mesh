@@ -112,8 +112,19 @@ _mesh_wait() {
   echo " done ($(( $(date +%s) - start ))s)" >&2
 }
 
-_mesh_service_ready() {
-  _mesh_request GET "/services/$1" 2>/dev/null | grep -q '"status": "READY"'
+# Settled once the service is READY or FAILED; CREATING and UPDATING are on their way.
+_mesh_service_settled() {
+  _mesh_request GET "/services/$1" 2>/dev/null | grep -qE '"status": "(READY|FAILED)"'
+}
+
+# Fails, saying why, if the create failed or the change rolled back. The API
+# clears a service's reason when a change starts, so a reason now is this one's.
+_mesh_service_outcome() {
+  _mesh_request GET "/services/$1" 2>/dev/null | python3 -c 'import json, sys
+s = json.load(sys.stdin)
+if s.get("status") == "FAILED" or s.get("reason"):
+    print("mesh: %s is %s: %s" % (s["name"], s["status"], s.get("reason") or "no reason given"), file=sys.stderr)
+    sys.exit(1)'
 }
 
 # Done once the service runs exactly $2 tasks.
@@ -158,7 +169,7 @@ mesh() {
       done
       _mesh_request POST "/services/$name" "$(_mesh_json image "$image" tasks "$tasks" port "$port" proxy "$proxy")" \
         | _mesh_pretty || return 1
-      [ "$wait" = 0 ] || _mesh_wait "$name" _mesh_service_ready "$name"
+      [ "$wait" = 0 ] || { _mesh_wait "$name" _mesh_service_settled "$name" && _mesh_service_outcome "$name"; }
       ;;
 
     scale)

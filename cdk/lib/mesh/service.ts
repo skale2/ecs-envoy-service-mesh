@@ -125,8 +125,9 @@ export class MeshService extends Construct {
     // ECS rejects a target group that no listener uses yet.
     if (frontDoor) service.addDependency(frontDoor.listener);
 
-    // The registry row is what makes the transformer write config for the
-    // service, so it goes in last, once there are tasks for that config to name.
+    // The registry entry makes the row READY, which is what makes the
+    // transformer route the service, so it goes in last, once there are tasks
+    // for that config to name.
     if (props.routable ?? true) {
       const entry = new MeshRegistryEntry(this, 'RegistryEntry', {
         serviceToken: mesh.registryWriterArn,

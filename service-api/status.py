@@ -14,6 +14,11 @@ that arrives late or out of order still leaves the row right:
 
 A create in progress writes nothing: the API wrote CREATING, and the stack's
 registry entry writes READY with what callers need to reach the service.
+Each READY also sets the port, tasks and image from the stack's parameters,
+so after a rollback the row says what runs, not what was asked for.
+
+Every few minutes it also looks again at each DELETING row's stack, in case
+the event that its stack had gone was lost.
 """
 import json
 import os
@@ -25,6 +30,9 @@ PREFIX = "mesh-svc-"
 
 cfn = boto3.client("cloudformation")
 ddb = boto3.client("dynamodb")
+
+# A READY row's fields, from the stack parameters that set them.
+FROM_STACK = {"AppPort": ("port", "N"), "DesiredCount": ("tasks", "N"), "ImageUri": ("image", "S")}
 
 UPDATING = {"UPDATE_IN_PROGRESS", "UPDATE_ROLLBACK_IN_PROGRESS", "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS"}
 READY = {"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS", "IMPORT_COMPLETE"}
@@ -58,15 +66,34 @@ def failure_reason(stack_id):
 
 
 def handler(event, context):
-    stack_id = event["detail"]["stack-id"]
+    if event.get("source") == "aws.events":  # the schedule
+        return sweep()
+    reconcile(event["detail"]["stack-id"], event["detail"]["status-details"]["status"])
+
+
+def sweep():
+    """Remove each DELETING row whose stack is gone."""
+    for page in ddb.get_paginator("scan").paginate(
+            TableName=REGISTRY_TABLE, FilterExpression="#status = :deleting AND attribute_exists(#stackId)",
+            ExpressionAttributeNames={"#status": "status", "#stackId": "stackId"},
+            ExpressionAttributeValues={":deleting": {"S": "DELETING"}}):
+        for item in page["Items"]:
+            try:
+                reconcile(item["stackId"]["S"], "sweep")
+            except Exception as e:  # one row's trouble doesn't stop the rest
+                print(json.dumps({"service": item["name"]["S"], "sweep_error": str(e)}))
+
+
+def reconcile(stack_id, event_status):
     name = service_name(stack_id)
     if not name:
         return
     stack = cfn.describe_stacks(StackName=stack_id)["Stacks"][0]
     status = stack["StackStatus"]
-    revision = next((p.get("ParameterValue") for p in stack.get("Parameters", [])
-                     if p["ParameterKey"] == "Revision"), None)
-    print(json.dumps({"service": name, "event": event["detail"]["status-details"]["status"], "stack": status}))
+    params = {p["ParameterKey"]: p.get("ParameterValue") for p in stack.get("Parameters", [])}
+    revision = params.get("Revision")
+    fields = {f: (t, params[k]) for k, (f, t) in FROM_STACK.items() if params.get(k)}
+    print(json.dumps({"service": name, "event": event_status, "stack": status}))
 
     if status == "DELETE_COMPLETE":
         return _write(name, stack_id, delete=True)
@@ -75,21 +102,25 @@ def handler(event, context):
     if status in UPDATING:
         return _write(name, stack_id, "UPDATING", unless_revision=revision)
     if status in READY:
-        return _write(name, stack_id, "READY")
+        return _write(name, stack_id, "READY", fields=fields)
     if status in ROLLED_BACK:
-        return _write(name, stack_id, "READY", reason=f"the last change failed: {failure_reason(stack_id)}")
+        why = failure_reason(stack_id) or stack.get("StackStatusReason") or "rolled back"
+        return _write(name, stack_id, "READY", reason=f"the last change failed: {why}", fields=fields)
     if status in FAILED:
         return _write(name, stack_id, "FAILED", reason=failure_reason(stack_id) or stack.get("StackStatusReason"))
 
 
-def _write(name, stack_id, status=None, reason=None, unless_revision=None, delete=False):
+def _write(name, stack_id, status=None, reason=None, unless_revision=None, delete=False, fields=None):
     """One conditional write to the service's row, which must exist and belong
-    to this stack (a row from before rows recorded their stack takes it on).
+    to this stack. A row the API wrote holds its stack's ID, or is waiting for
+    it (it has a requestedAt), and nothing else may claim it; a row an older
+    template wrote has neither, and takes this stack's ID.
     With `unless_revision`, a row whose registry entry has already reported
     that revision, the change this event is about, is left as it is."""
-    names = {"#name": "name", "#stackId": "stackId"}
+    names = {"#name": "name", "#stackId": "stackId", "#at": "requestedAt"}
     values = {":id": {"S": stack_id}}
-    condition = "attribute_exists(#name) AND (attribute_not_exists(#stackId) OR #stackId = :id)"
+    condition = ("attribute_exists(#name) AND (#stackId = :id OR "
+                 "(attribute_not_exists(#stackId) AND attribute_not_exists(#at)))")
     try:
         if delete:
             ddb.delete_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}, ConditionExpression=condition,
@@ -98,6 +129,9 @@ def _write(name, stack_id, status=None, reason=None, unless_revision=None, delet
         names["#status"] = "status"
         values[":status"] = {"S": status}
         update = "SET #status = :status, #stackId = :id"
+        for f, (t, v) in (fields or {}).items():
+            names[f"#{f}"], values[f":{f}"] = f, {t: v}
+            update += f", #{f} = :{f}"
         if reason:
             names["#reason"], values[":reason"] = "reason", {"S": reason[:1000]}
             update += ", #reason = :reason"

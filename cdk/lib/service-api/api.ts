@@ -44,7 +44,7 @@ export class MeshServiceApi extends Construct {
     const stack = cdk.Stack.of(this);
     const apiDir = path.join(__dirname, '..', '..', '..', 'service-api');
 
-    new s3deploy.BucketDeployment(this, 'DeployTemplates', {
+    const templates = new s3deploy.BucketDeployment(this, 'DeployTemplates', {
       sources: [s3deploy.Source.asset(apiDir, { exclude: ['*', '!*-template.json'] })],
       destinationBucket: props.xdsBucket,
       destinationKeyPrefix: 'service-api',
@@ -71,6 +71,9 @@ export class MeshServiceApi extends Construct {
         MESH_DOMAIN: props.mesh.meshDomain,
       },
     });
+    // The templates it creates stacks from go up first, so the code never
+    // passes a parameter the templates in the bucket don't have yet.
+    fn.node.addDependency(templates);
     props.registryTable.grantReadData(fn);
     props.xdsBucket.grantRead(fn);
     // POST writes a service's row before it starts the stack.
@@ -93,7 +96,7 @@ export class MeshServiceApi extends Construct {
       environment: { REGISTRY_TABLE: props.registryTable.tableName },
     });
     status.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
+      actions: ['dynamodb:UpdateItem', 'dynamodb:DeleteItem', 'dynamodb:Scan'],
       resources: [props.registryTable.tableArn],
     }));
     status.addToRolePolicy(new iam.PolicyStatement({
@@ -106,6 +109,11 @@ export class MeshServiceApi extends Construct {
         detailType: ['CloudFormation Stack Status Change'],
         detail: { 'stack-id': events.Match.prefix(serviceStacks) },
       },
+      targets: [new events_targets.LambdaFunction(status)],
+    });
+    // And a sweep of DELETING rows, in case a stack's last event is lost.
+    new events.Rule(this, 'DeletingSweep', {
+      schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
       targets: [new events_targets.LambdaFunction(status)],
     });
 
