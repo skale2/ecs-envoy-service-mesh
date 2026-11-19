@@ -100,7 +100,10 @@ export class ServiceMeshStack extends cdk.Stack {
     const bastion = new ec2.Instance(this, 'Bastion', {
       vpc,
       instanceType: new ec2.InstanceType('t3.micro'),
-      machineImage: ec2.MachineImage.latestAmazonLinux2023(),
+      // Cached in cdk.context.json: the AMI changes only when the cache is
+      // refreshed, so a deploy never replaces the host because AWS published
+      // a new image.
+      machineImage: ec2.MachineImage.latestAmazonLinux2023({ cachedInContext: true }),
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
       ssmSessionPermissions: true,
       instanceName: `${prefix}-mesh-bastion`,

@@ -131,7 +131,9 @@ export class Mesh extends Construct {
     // 3. MEDIUM: Instance role scoped to ECS + SSM only — no broad admin access.
     const launchTemplate = new ec2.LaunchTemplate(this, 'LaunchTemplate', {
       instanceType: props.instanceType ?? new ec2.InstanceType('t3.medium'),
-      machineImage: ecs.EcsOptimizedImage.amazonLinux2023(),
+      // Cached in cdk.context.json, like the bastion's: the fleet's AMI changes
+      // only when the cache is refreshed, not whenever AWS publishes a new one.
+      machineImage: ecs.EcsOptimizedImage.amazonLinux2023(ecs.AmiHardwareType.STANDARD, { cachedInContext: true }),
       securityGroup: clusterSg,
       requireImdsv2: true,
       userData,
