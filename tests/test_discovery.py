@@ -10,7 +10,7 @@ import sys
 import types
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
 for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
@@ -56,6 +56,8 @@ class FakeEcs:
         assert 0 < len(tasks) <= 100, "ECS takes 1 to 100 tasks a call"
         self.calls.append((cluster, list(tasks)))
         if self.error and len(self.calls) > self.error_after:
+            if isinstance(self.error, Exception):
+                raise self.error
             raise ClientError({"Error": {"Code": self.error}}, "DescribeTasks")
         return {"tasks": [{"taskArn": f"arn:aws:ecs:us-west-2:123456789012:task/mesh/{t}",
                            "lastStatus": self.statuses[t][0], "desiredStatus": self.statuses[t][1]}
@@ -134,3 +136,9 @@ def test_a_failure_part_way_through_keeps_every_task_too(aws):
     ecs = aws(services, {task_id: ("DEACTIVATING", "STOPPED") for task_id in services["orders"]})
     ecs.error, ecs.error_after = "ThrottlingException", 1  # the first 100 are answered, the next call fails
     assert len(aws_io.discover_endpoints("ns", ["orders"], CLUSTER)["orders"]) == 150
+
+
+def test_a_timeout_keeps_every_task_too(aws):
+    ecs = aws({"orders": ["t1", "t2"]}, {"t1": RUNNING, "t2": ("DEACTIVATING", "STOPPED")})
+    ecs.error = ReadTimeoutError(endpoint_url="https://ecs.us-west-2.amazonaws.com")
+    assert ips(aws_io.discover_endpoints("ns", ["orders"], CLUSTER), "orders") == ["10.0.0.0", "10.0.0.1"]

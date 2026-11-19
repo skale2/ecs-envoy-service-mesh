@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import boto3
 import yaml
+from botocore.exceptions import BotoCoreError, ClientError
 
 dynamodb = boto3.client("dynamodb")
 cloudmap = boto3.client("servicediscovery")
@@ -80,7 +81,7 @@ def tasks_not_stopping(cluster, task_ids):
     try:
         for start in range(0, len(task_ids), DESCRIBE_BATCH):
             described += ecs.describe_tasks(cluster=cluster, tasks=task_ids[start:start + DESCRIBE_BATCH])["tasks"]
-    except ecs.exceptions.ClientError:
+    except (ClientError, BotoCoreError):  # an API error, or a timeout
         logging.getLogger(__name__).warning("DescribeTasks failed", exc_info=True)
         described = []
     if task_ids and not described:
