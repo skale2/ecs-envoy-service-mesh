@@ -162,3 +162,25 @@ def test_back_to_back_replicas_requests_list_cloud_map_once(monkeypatch):
     now[0] += graph.TASKS_TTL + 1
     replicas.handler(request, None)
     assert calls.count("list_services") == 2 and calls.count("list_instances") == 4
+
+
+def test_cloud_map_is_listed_a_few_services_at_a_time(monkeypatch):
+    import threading
+    import time
+    graph, lock, live, peak = _graph(monkeypatch), threading.Lock(), [0], [0]
+    services = [{"Name": f"svc-{i}", "Id": f"srv-{i}"} for i in range(40)]
+
+    def paginate(operation, key, **kwargs):
+        if operation == "list_services":
+            return iter(services)
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.01)
+        with lock:
+            live[0] -= 1
+        return iter([])
+
+    monkeypatch.setattr(graph, "_paginate", paginate)
+    graph._list_tasks()
+    assert 1 < peak[0] <= 8

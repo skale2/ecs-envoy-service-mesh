@@ -65,6 +65,9 @@ _COUNTER = {
 sd = boto3.client("servicediscovery", config=Config(retries={"mode": "adaptive", "max_attempts": 8}))
 ddb = boto3.client("dynamodb")
 pool = ThreadPoolExecutor(max_workers=64)
+# Cloud Map gets a few calls at a time: a burst of one ListInstances per
+# service is what it throttles.
+cloud_map = ThreadPoolExecutor(max_workers=8)
 
 
 def _add_same_zone_pct(edge):
@@ -103,8 +106,8 @@ def recent_counters():
 def _list_tasks():
     services = list(_paginate("list_services", "Services",
                               Filters=[{"Name": "NAMESPACE_ID", "Values": [NAMESPACE_ID]}]))
-    instances = pool.map(lambda s: list(_paginate("list_instances", "Instances", ServiceId=s["Id"])),
-                         services)
+    instances = cloud_map.map(lambda s: list(_paginate("list_instances", "Instances", ServiceId=s["Id"])),
+                              services)
     return [
         (service["Name"], inst["Attributes"]["AWS_INSTANCE_IPV4"])
         for service, insts in zip(services, instances)
