@@ -349,11 +349,9 @@
     // ---------------------------------------------------------------------
 
     // The services a load test's requests pass through, in order: the
-    // generator, its target, then each hop of a /forward/... path. Load
-    // tests started before the route got that name still send /call/ paths.
+    // generator, its target, then each hop of a /forward/... path.
     function chainOf(test) {
-      const route = test.path.match(/^\/(forward|call)\//)?.[0];
-      const hops = route ? test.path.slice(route.length).split('/').filter(Boolean) : [];
+      const hops = test.path.startsWith('/forward/') ? test.path.slice('/forward/'.length).split('/').filter(Boolean) : [];
       return [`${test.target}-load`, test.target, ...hops];
     }
 
