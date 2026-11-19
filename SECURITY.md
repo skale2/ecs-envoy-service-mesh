@@ -45,7 +45,7 @@ Principle of least privilege is applied to:
 
 ### Container Security
 
-- **NET_ADMIN / NET_RAW capabilities**: Granted only to the Envoy sidecar container (not app containers). Required for iptables rule creation. After setup, Envoy runs as non-root UID 101.
+- **NET_ADMIN / NET_RAW capabilities**: Granted only to the Envoy sidecar container (not app containers). Required for iptables rule creation. After setup, Envoy runs as non-root UID 101; the one thing that runs as root there after setup is a list-only iptables command through the mesh API's `/execute` (`docker exec -u 0`, no shell), and the API refuses any other iptables command before it reaches a host.
 - **Edge proxy**: Runs entirely as UID 101 (non-root) since it does not use iptables.
 - **IMDSv2**: Enforced on all EC2 instances (`requireImdsv2: true`) to prevent SSRF attacks against instance metadata.
 

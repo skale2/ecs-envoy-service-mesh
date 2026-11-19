@@ -87,6 +87,7 @@ This document identifies trust boundaries, attack surfaces, threat scenarios, an
 
 **Mitigations:**
 - Envoy runs as non-root UID 101 after iptables setup
+- After setup, the only root process in the sidecar is the mesh API's `/execute` listing iptables (`docker exec -u 0`, no shell); the API accepts list-only iptables words and refuses the rest, so it can't change rules
 - NET_ADMIN is on the sidecar only, not the app container
 - VPC security groups provide network-level isolation
 - Production: AppArmor/SELinux profiles to constrain capabilities
