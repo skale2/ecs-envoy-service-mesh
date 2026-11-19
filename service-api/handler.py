@@ -784,25 +784,25 @@ def _windows(target, since, tasks, limit=10, replaced=False):
     a load test against the same target that was just deleted used the same
     log group name, and its results must not be reported as this one's.
     After an update (`replaced`), `since` is when it began, and only the
-    generators started since count: the ones it replaced run on for a window
-    or two, at the old settings.
+    generators ECS runs now count: the ones an update replaced run on for a
+    window or two, at the old settings, while one that only adds tasks keeps
+    the old ones running.
     """
     slots = defaultdict(list)
     group = f"/ecs/{MESH_DOMAIN}/{target}-load"
     try:
-        streams = {"logStreamNamePrefix": "app/"}
+        chunks = [{"logStreamNamePrefix": "app/"}]
         if replaced:
-            fresh = [s["logStreamName"] for page in logs.get_paginator("describe_log_streams").paginate(
-                         logGroupName=group, logStreamNamePrefix="app/")
-                     for s in page["logStreams"] if s["creationTime"] >= since.timestamp() * 1000]
-            if not fresh:
-                return []  # the new generators haven't started yet
-            streams = {"logStreamNames": fresh[-100:]}
-        pages = logs.get_paginator("filter_log_events").paginate(
+            running = [arn.rsplit("/", 1)[1] for page in ecs.get_paginator("list_tasks").paginate(
+                           cluster=CLUSTER, serviceName=f"service-{target}-load", desiredStatus="RUNNING")
+                       for arn in page["taskArns"]]
+            streams = [f"app/app/{task_id}" for task_id in running]
+            chunks = [{"logStreamNames": streams[i:i + 100]} for i in range(0, len(streams), 100)]
+        pages = (page for chunk in chunks for page in logs.get_paginator("filter_log_events").paginate(
             logGroupName=group,
             startTime=int(max(since.timestamp(), time.time() - (limit + 2) * 30) * 1000),
-            **streams,
-        )
+            **chunk,
+        ))
         for page in pages:
             for event in page["events"]:
                 try:
@@ -867,8 +867,10 @@ def _replace_load(target, params, summary):
     previous = {k: v for k, v in _load_settings(stack).items()
                 if k in ("tps", "delayMs", "requestBytes", "responseBytes", "path", "tasks")}
     try:
+        kept = [{"ParameterKey": p["ParameterKey"], "UsePreviousValue": True} for p in stack["Parameters"]
+                if p["ParameterKey"] not in params]  # e.g. ViaEdge, which this API doesn't set
         cfn.update_stack(StackName=stack["StackId"], TemplateURL=LOAD_TEMPLATE_URL,
-                         Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()])
+                         Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()] + kept)
     except cfn.exceptions.ClientError as e:
         if "No updates are to be performed" not in str(e):
             raise

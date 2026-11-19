@@ -39,7 +39,8 @@ class FakeCfn:
                             "Parameters": [{"ParameterKey": k, "ParameterValue": v} for k, v in PARAMS.items()]}]}
 
     def update_stack(self, StackName, TemplateURL, Parameters):
-        new = {p["ParameterKey"]: p["ParameterValue"] for p in Parameters}
+        self.kept = [p for p in Parameters if p.get("UsePreviousValue")]
+        new = {p["ParameterKey"]: p["ParameterValue"] for p in Parameters if "ParameterValue" in p}
         if all(PARAMS.get(k, v) == v for k, v in new.items() if k in PARAMS):
             raise ClientError({"Error": {"Code": "ValidationError", "Message": "No updates are to be performed."}},
                               "UpdateStack")
@@ -124,23 +125,57 @@ def line(start, qps):
             "Count": int(qps * 30), "Percentiles": [], "Buckets": []}
 
 
-def test_after_a_replace_only_the_new_generators_count(monkeypatch):
-    update = datetime(2026, 11, 19, 17, 0, 10, tzinfo=timezone.utc)
-    old, new = "app/app/old", "app/app/new"
-    fake = FakeLogs([(old, update.timestamp() * 1000 - 600000), (new, update.timestamp() * 1000 + 20000)],
-                    [(old, line("2026-11-19T17:00:00Z", 50)), (old, line("2026-11-19T17:00:30Z", 50)),
-                     (new, line("2026-11-19T17:00:30Z", 120))])
+class FakeEcs:
+    def __init__(self, running):
+        self.running = running
+
+    def get_paginator(self, op):
+        running = self.running
+
+        class P:
+            def paginate(self, **kw):
+                assert kw["serviceName"] == "service-mx-a-load" and kw["desiredStatus"] == "RUNNING"
+                return [{"taskArns": [f"arn:aws:ecs:us-west-2:1:task/c/{t}" for t in running]}]
+        return P()
+
+
+UPDATE = datetime(2026, 11, 19, 17, 0, 10, tzinfo=timezone.utc)
+
+
+def windows_after(monkeypatch, running, lines):
+    fake = FakeLogs([], lines)
     monkeypatch.setattr(handler, "logs", fake)
-    monkeypatch.setattr(handler.time, "time", lambda: update.timestamp() + 120)
-    windows = handler._windows("mx-a", update, 1, replaced=True)
-    assert [w["achievedTps"] for w in windows] == [120.0]
-    assert fake.asked[-1][1]["logStreamNames"] == [new]
+    monkeypatch.setattr(handler, "ecs", FakeEcs(running))
+    monkeypatch.setattr(handler.time, "time", lambda: UPDATE.timestamp() + 120)
+    return [w["achievedTps"] for w in handler._windows("mx-a", UPDATE, len(running), replaced=True)], fake
+
+
+def test_after_a_replace_only_the_generators_ecs_runs_now_count(monkeypatch):
+    tps, fake = windows_after(monkeypatch, ["new"], [
+        ("app/app/old", line("2026-11-19T17:00:00Z", 50)), ("app/app/old", line("2026-11-19T17:00:30Z", 50)),
+        ("app/app/new", line("2026-11-19T17:00:30Z", 120))])
+    assert tps == [120.0] and fake.asked[-1][1]["logStreamNames"] == ["app/app/new"]
+
+
+def test_a_replace_that_only_adds_tasks_counts_the_one_it_kept(monkeypatch):
+    # 4000 -> 8000 TPS is one task -> two at the same 4000 each: ECS keeps the first task.
+    tps, _ = windows_after(monkeypatch, ["kept", "added"], [
+        ("app/app/kept", line("2026-11-19T17:00:30Z", 4000)), ("app/app/added", line("2026-11-19T17:00:30Z", 4000))])
+    assert tps == [8000.0]
 
 
 def test_after_a_replace_before_its_generators_start_there_are_no_windows(monkeypatch):
-    update = datetime(2026, 11, 19, 17, 0, 10, tzinfo=timezone.utc)
-    monkeypatch.setattr(handler, "logs", FakeLogs([("app/app/old", 0)], [("app/app/old", line("2026-11-19T17:00:30Z", 50))]))
-    assert handler._windows("mx-a", update, 1, replaced=True) == []
+    assert windows_after(monkeypatch, [], [("app/app/old", line("2026-11-19T17:00:30Z", 50))])[0] == []
+
+
+def test_a_replace_keeps_the_parameters_this_api_does_not_set(api):
+    cfn = FakeCfn("CREATE_COMPLETE")
+    PARAMS["ViaEdge"] = "true"
+    try:
+        api(cfn, {"tps": 120})
+    finally:
+        del PARAMS["ViaEdge"]
+    assert cfn.kept == [{"ParameterKey": "ViaEdge", "UsePreviousValue": True}]
 
 
 def test_the_edge_proxy_s_name_is_reserved():
