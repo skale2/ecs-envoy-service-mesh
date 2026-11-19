@@ -97,9 +97,6 @@ func main() {
 	http.HandleFunc("/stats", serveStats)
 	http.HandleFunc("/forward/{target}", forward)
 	http.HandleFunc("/forward/{target}/{rest...}", forward)
-	// The old name, which running load tests still use.
-	http.HandleFunc("/call/{target}", forward)
-	http.HandleFunc("/call/{target}/{rest...}", forward)
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, body{Error: "not found"})
 	})
@@ -132,10 +129,7 @@ func answer(w http.ResponseWriter, r *http.Request) {
 func forward(w http.ResponseWriter, r *http.Request) {
 	target, path := r.PathValue("target"), "/"
 	if rest := r.PathValue("rest"); rest != "" {
-		// Passed on under the route it came in on, so a /call/ chain still
-		// works through services on an image that knows only /call/.
-		route, _, _ := strings.Cut(r.Pattern, "{")
-		path = route + rest
+		path = "/forward/" + rest
 	}
 	// A mesh service's address is just its name plus the mesh domain.
 	downstream := url.URL{Scheme: "http", Host: target + "." + meshDomain + ":" + targetPort, Path: path, RawQuery: r.URL.RawQuery}
