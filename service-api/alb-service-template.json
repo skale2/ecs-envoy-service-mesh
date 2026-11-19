@@ -109,8 +109,8 @@
     "ContainerCpu": {
       "Type": "Number",
       "Default": 256,
-      "Description": "CPU units the app container and the Envoy sidecar each reserve",
-      "MaxValue": 2016,
+      "Description": "CPU units the app container reserves",
+      "MaxValue": 4096,
       "MinValue": 128
     }
   },

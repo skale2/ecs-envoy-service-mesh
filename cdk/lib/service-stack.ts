@@ -58,14 +58,17 @@ export class ServiceStack extends cdk.Stack {
       type: 'String', default: 'none', description: 'The change this deploy makes',
     });
 
-    // CPU units for the app and for Envoy, each: more only for a busy service.
-    // At the default the template names the default itself, so the task
-    // definition is exactly what it was before the parameter existed.
-    // Two of these and the metrics agent's 64 must fit on one host, and a
-    // t3.xlarge has 4096: a task too big for any host would never start.
+    // CPU units for the app, and for Envoy if it has one, each: more only for
+    // a busy service. At the default the template names the default itself,
+    // so the task definition is exactly what it was before the parameter
+    // existed. The whole task must fit on one host, and a t3.xlarge has 4096:
+    // with a sidecar that is two of these and the metrics agent's 64.
+    const withSidecar = (props?.proxy ?? 'envoy') === 'envoy';
     const containerCpu = new cdk.CfnParameter(this, 'ContainerCpu', {
-      type: 'Number', default: DEFAULT_CONTAINER_CPU, minValue: 128, maxValue: 2016,
-      description: 'CPU units the app container and the Envoy sidecar each reserve',
+      type: 'Number', default: DEFAULT_CONTAINER_CPU, minValue: 128, maxValue: withSidecar ? 2016 : 4096,
+      description: withSidecar
+        ? 'CPU units the app container and the Envoy sidecar each reserve'
+        : 'CPU units the app container reserves',
     });
     const defaultCpu = new cdk.CfnCondition(this, 'DefaultContainerCpu', {
       expression: cdk.Fn.conditionEquals(containerCpu.valueAsString, String(DEFAULT_CONTAINER_CPU)),
