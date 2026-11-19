@@ -161,7 +161,7 @@ def _kind(name, balanced):
 
 def handler(event, context):
     # This function also serves GET /services/{name}/replicas, which reads
-    # the edge proxy's admin endpoint and so has to run in the VPC too, and
+    # the calling Envoys' admin endpoints and so has to run in the VPC too, and
     # the metrics routes, which sit beside it for the same callers.
     if event.get("resource") == "/services/{name}/replicas":
         return replicas.handler(event, context)

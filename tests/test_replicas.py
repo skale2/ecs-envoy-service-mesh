@@ -1,4 +1,4 @@
-"""replicas reads a service's hosts out of the edge proxy's /clusters."""
+"""replicas reads a service's hosts out of every calling Envoy's /clusters."""
 import json
 import os
 import sys
@@ -57,9 +57,26 @@ def test_edge_tasks_views_are_summed_per_replica():
     assert sum(r["requests"] for r in merged.values()) == 2 * sum(ENVOY_B.values()) + 3
 
 
+def test_every_task_that_called_it_is_read_and_the_edge_proxy_always():
+    tasks = [("edge-proxy", "10.0.0.1"), ("envoy-b-load", "10.0.0.2"), ("envoy-a", "10.0.0.3"),
+             ("envoy-c", "10.0.0.4"), ("envoy-a", "10.0.0.5")]
+    stats = [{}, {"envoy-b": {"requests": 4980}}, {"envoy-b": {"requests": 12}},
+             {"envoy-b": {"requests": 0}}, {"envoy-c": {"requests": 7}}]
+    assert replicas.viewers(tasks, stats, "envoy-b") == ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+
+
+def test_a_load_test_s_requests_count_beside_the_edge_proxy_s():
+    # A load generator's Envoy calls the service directly, never through the edge.
+    load = CLUSTERS.replace("envoy-b::10.0.23.115:8080::rq_total::2", "envoy-b::10.0.23.115:8080::rq_total::4980")
+    merged = {r["address"]: r["requests"] for r in replicas.merge(
+        replicas.parse_clusters(body, "envoy-b") for body in (CLUSTERS, load))}
+    assert merged["10.0.23.115:8080"] == 2 + 4980
+    assert sum(merged.values()) == 2 * sum(ENVOY_B.values()) - 2 + 4980
+
+
 def _call(monkeypatch, row, bodies):
     monkeypatch.setattr(replicas.ddb, "get_item", lambda **kw: {"Item": row} if row else {})
-    monkeypatch.setattr(replicas, "_edge_ips", lambda: [str(i) for i in range(len(bodies))])
+    monkeypatch.setattr(replicas, "_viewer_ips", lambda name: [str(i) for i in range(len(bodies))])
     monkeypatch.setattr(replicas, "_clusters", lambda ip: bodies[int(ip)])
     resp = replicas.handler({"pathParameters": {"name": "envoy-b"}}, None)
     return resp["statusCode"], json.loads(resp["body"])
@@ -68,7 +85,7 @@ def _call(monkeypatch, row, bodies):
 def test_the_response_for_a_mesh_service(monkeypatch):
     code, body = _call(monkeypatch, {"name": {"S": "envoy-b"}}, [CLUSTERS, None])
     assert code == 200
-    assert body["service"] == "envoy-b" and body["seenBy"] == "edge-proxy"
+    assert body["service"] == "envoy-b" and body["seenBy"] == "every caller"
     assert [r["address"] for r in body["replicas"]] == sorted(ENVOY_B)
     assert sum(r["requests"] for r in body["replicas"]) == 10
     assert body["at"].endswith("Z")
@@ -76,6 +93,10 @@ def test_the_response_for_a_mesh_service(monkeypatch):
 
 def test_an_unknown_service_is_a_404(monkeypatch):
     assert _call(monkeypatch, None, [CLUSTERS])[0] == 404
+
+
+def test_no_answer_from_any_envoy_is_a_503(monkeypatch):
+    assert _call(monkeypatch, {"name": {"S": "envoy-b"}}, [None, None])[0] == 503
 
 
 def test_a_load_balanced_service_is_a_409(monkeypatch):

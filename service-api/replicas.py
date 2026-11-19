@@ -1,13 +1,16 @@
-"""GET /services/{name}/replicas: a service's replicas, as the edge proxy sees them.
+"""GET /services/{name}/replicas: a service's replicas, as every caller's Envoy sees them.
 
-Traffic from outside the mesh enters through the edge proxy, which balances
-it across the service's replicas. Envoy's /clusters lists every host it can
-send a cluster's requests to, with how many it has sent there (rq_total) and
-any health flags set on it. This reads that off every edge proxy task and
-sums the counts per replica.
+Every Envoy that calls a service balances its own requests across that
+service's replicas: the edge proxy's for traffic from outside the mesh, a
+load generator's for a load test, a mesh service's for its own calls.
+Envoy's /clusters lists every host it can send a cluster's requests to, with
+how many it has sent there (rq_total) and any health flags set on it. This
+reads that off every task that has called the service, and off the edge
+proxy, which lists every replica even before anything calls it, and sums
+the counts per replica.
 
-A service behind its own load balancer has no replicas in the edge proxy's
-view, only the balancer's addresses, so it gets a 409.
+A service behind its own load balancer has no replicas in any Envoy's view,
+only the balancer's addresses, so it gets a 409.
 
 It runs in the VPC function that serves GET /graph, the one place the admin
 endpoints can be reached from.
@@ -19,12 +22,10 @@ from datetime import datetime, timezone
 
 import boto3
 
-NAMESPACE_ID = os.environ["NAMESPACE_ID"]
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
 ADMIN_PORT = 9901
 EDGE_SERVICE = "edge-proxy"
 
-sd = boto3.client("servicediscovery")
 ddb = boto3.client("dynamodb")
 
 
@@ -49,8 +50,8 @@ def parse_clusters(body, cluster):
 
 
 def merge(views):
-    """One replica list from every edge task's view: requests summed, and
-    healthy only if no edge task has a flag set on it."""
+    """One replica list from every task's view: requests summed, and
+    healthy only if no task has a flag set on it."""
     replicas = {}
     for view in views:
         for address, host in view.items():
@@ -60,15 +61,24 @@ def merge(views):
     return sorted(replicas.values(), key=lambda r: r["address"])
 
 
-def _edge_ips():
-    services = [s for page in sd.get_paginator("list_services").paginate(
-                    Filters=[{"Name": "NAMESPACE_ID", "Values": [NAMESPACE_ID]}])
-                for s in page["Services"] if s["Name"] == EDGE_SERVICE]
-    return [inst["Attributes"]["AWS_INSTANCE_IPV4"]
-            for service in services
-            for page in sd.get_paginator("list_instances").paginate(ServiceId=service["Id"])
-            for inst in page["Instances"]
-            if "AWS_INSTANCE_IPV4" in inst["Attributes"]]
+def viewers(tasks, stats, name):
+    """The IPs whose /clusters to read: every task whose Envoy has sent
+    `name` a request, and every edge proxy task. `stats` is graph._stats's
+    answer for each of `tasks`, in order."""
+    return [ip for (service, ip), by_target in zip(tasks, stats)
+            if service == EDGE_SERVICE or by_target.get(name, {}).get("requests")]
+
+
+def _graph():
+    # graph imports this module, so this one imports graph when it runs.
+    import graph
+    return graph
+
+
+def _viewer_ips(name):
+    graph = _graph()
+    tasks = graph._tasks()
+    return viewers(tasks, graph.pool.map(lambda task: graph._stats(task[1]), tasks), name)
 
 
 def _clusters(ip):
@@ -91,14 +101,14 @@ def handler(event, context):
     proxy = item.get("proxy", {}).get("S", "envoy")
     if proxy in ("nlb", "alb"):
         return _resp(409, {"error": f"service '{name}' is behind its own {proxy.upper()}, "
-                                    "so the edge proxy has no per-replica view of it"})
+                                    "so no Envoy has a per-replica view of it"})
 
-    bodies = [b for b in map(_clusters, _edge_ips()) if b is not None]
+    bodies = [b for b in _graph().pool.map(_clusters, _viewer_ips(name)) if b is not None]
     if not bodies:
-        return _resp(503, {"error": "no edge proxy task answered"})
+        return _resp(503, {"error": "no Envoy that calls it answered"})
     return _resp(200, {
         "service": name,
-        "seenBy": EDGE_SERVICE,
+        "seenBy": "every caller",
         "replicas": merge(parse_clusters(body, name) for body in bodies),
         "at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
     })

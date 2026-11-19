@@ -283,7 +283,7 @@ It needs only `python3` and `botocore` (installed with `awscurl`). The page poll
 │   ├── handler.py                    services and load tests, a CloudFormation stack each
 │   ├── status.py                     a service's status, following its stack's
 │   ├── graph.py                      GET /graph: per-task request counters
-│   ├── replicas.py                   GET /services/{name}/replicas: the edge proxy's view of a service
+│   ├── replicas.py                   GET /services/{name}/replicas: requests per replica, from every caller's Envoy
 │   ├── metrics.py                    GET /services/{name}/metrics[/{target}]: Envoy's stats as time series
 │   └── *-template.json               templates synthesized by bin/templates.ts
 ├── dashboard/                        live mesh graph: index.html and a loopback signing proxy
