@@ -346,7 +346,7 @@
     async function refreshLoads() {
       loadsAt = Date.now();
       try {
-        const res = await fetch('/api/load');
+        const res = await fetch('api/load');
         if (!res.ok) return;
         loads.clear();
         for (const test of (await res.json()).loads) loads.set(`${test.target}-load`, test);
@@ -857,7 +857,7 @@
 
       if (n.kind === 'load') {
         try {
-          const test = await (await fetch(`/api/load/${loadTarget(n.id)}`)).json();
+          const test = await (await fetch(`api/load/${loadTarget(n.id)}`)).json();
           const windows = test.windows.slice(-5).reverse().map(w => `<tr><td>${w.at.slice(11, 19)}</td>
             <td>${fmtTps(w.achievedTps)}</td><td>${w.errors}</td><td>${fmtMs(w.p50Ms)}</td>
             <td style="color:${latencyColor(w.p99Ms)}">${fmtMs(w.p99Ms)}</td></tr>`);
@@ -881,7 +881,7 @@
       if (Date.now() - loadsAt > 15_000) refreshLoads();   // settings rarely change
       let now;
       try {
-        const res = await fetch('/api/graph');
+        const res = await fetch('api/graph');
         if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
         now = await res.json();
         $('error').textContent = '';
