@@ -167,7 +167,12 @@ export class MeshServiceApi extends Construct {
       memorySize: 512,
       vpc: props.vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
-      environment: { NAMESPACE_ID: props.mesh.namespaceId, REGISTRY_TABLE: props.registryTable.tableName },
+      environment: {
+        NAMESPACE_ID: props.mesh.namespaceId,
+        REGISTRY_TABLE: props.registryTable.tableName,
+        // The zones Envoy names in its per-zone stats, for the metrics routes.
+        MESH_ZONES: props.vpc.availabilityZones.join(','),
+      },
     });
     graph.addToRolePolicy(new iam.PolicyStatement({
       actions: ['servicediscovery:ListServices', 'servicediscovery:ListInstances'],
@@ -180,5 +185,14 @@ export class MeshServiceApi extends Construct {
     // GET /services/{name}/replicas reads the edge proxy's admin endpoint, so
     // the same function answers it.
     service.addResource('replicas').addMethod('GET', new apigw.LambdaIntegration(graph));
+    // GET /services/{name}/metrics[/{target}]: Envoy's stats from CloudWatch.
+    // GetMetricData and ListDashboards take no resource-level permissions.
+    graph.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['cloudwatch:GetMetricData', 'cloudwatch:ListDashboards'],
+      resources: ['*'],
+    }));
+    const metrics = service.addResource('metrics');
+    metrics.addMethod('GET', new apigw.LambdaIntegration(graph));
+    metrics.addResource('{target}').addMethod('GET', new apigw.LambdaIntegration(graph));
   }
 }
