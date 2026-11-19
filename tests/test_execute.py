@@ -322,7 +322,7 @@ def test_an_iptables_listing_runs_as_root_in_the_envoy_container(ecs, ssm, cmd):
     "iptables -L `reboot`", "iptables -L > /tmp/x", "iptables-save -c", "iptables-save -f /tmp/x",
     "iptables-save | sh", "iptables-save -t nat -t raw", "iptables-save -L", "iptables-save -n",
     # The host's root shell reads every word: a chain must be a whole word of its own.
-    "iptables -L A;reboot", "iptables -L INPUT$(id)", "iptables -S A|id",
+    "iptables -L A;reboot", "iptables -L INPUT$(id)", "iptables -S A|id", "iptables -L 'A B'", "iptables -L A`id`",
 ])
 def test_anything_but_a_listing_is_refused_before_it_reaches_a_host(ecs, ssm, cmd):
     with pytest.raises(handler.BadRequest, match="iptables here only lists"):
