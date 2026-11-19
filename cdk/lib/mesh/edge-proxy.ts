@@ -36,6 +36,7 @@ export interface MeshEdgeProxyProps {
 export class MeshEdgeProxy extends Construct {
   public readonly nlb: elbv2.NetworkLoadBalancer;
   public readonly ecsService: ecs.Ec2Service;
+  public readonly endpointService: ec2.VpcEndpointService;
 
   constructor(scope: Construct, id: string, props: MeshEdgeProxyProps) {
     super(scope, id);
@@ -140,6 +141,14 @@ export class MeshEdgeProxy extends Construct {
       clientRoutingPolicy: elbv2.ClientRoutingPolicy.AVAILABILITY_ZONE_AFFINITY,
     });
 
+    // The way in from other VPCs: a PrivateLink endpoint service on the same
+    // NLB. Only this account may create endpoints to it, so connections are
+    // accepted without a manual approval step.
+    this.endpointService = new ec2.VpcEndpointService(this, 'EndpointService', {
+      vpcEndpointServiceLoadBalancers: [this.nlb],
+      acceptanceRequired: false,
+      allowedPrincipals: [new iam.AccountRootPrincipal()],
+    });
   }
 
   private readonly _listenerPorts = new Set<number>();

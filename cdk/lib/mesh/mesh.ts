@@ -256,6 +256,10 @@ export class Mesh extends Construct {
       value: controlPlane.namespace.namespaceId,
       description: 'AWS Cloud Map namespace ID',
     });
+    new cdk.CfnOutput(this, 'EndpointServiceName', {
+      value: this._edgeProxy.endpointService.vpcEndpointServiceName,
+      description: 'Edge proxy PrivateLink endpoint service name, for interface endpoints in other VPCs',
+    });
 
     // One wildcard record for the whole mesh, so creating a service never
     // waits on a Route 53 change. A name with no service behind it gets a 404
@@ -296,6 +300,13 @@ export class Mesh extends Construct {
         stringValue: this.ref[field],
       });
     }
+    // Published next to the MeshRef fields but not one of them: a service
+    // does not need it, and every MeshRef field is a parameter of the
+    // per-service templates. Callers in other VPCs read it instead.
+    new ssm.StringParameter(this, 'ParamendpointServiceName', {
+      parameterName: meshRefParameterName(props.prefix, 'endpointServiceName'),
+      stringValue: this._edgeProxy.endpointService.vpcEndpointServiceName,
+    });
 
     // The edge proxy needs an NLB listener on every port a service is
     // exposed on. They are declared here rather than discovered from the

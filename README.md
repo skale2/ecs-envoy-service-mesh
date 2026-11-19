@@ -113,6 +113,41 @@ curl http://predict.demo.mesh:8080/health
 curl http://features.demo.mesh:8080/call/predict
 ```
 
+### Option 3: From another VPC (AWS PrivateLink)
+
+The edge proxy NLB is also published as a VPC endpoint service. Only principals
+in the mesh stack's own account may connect to it, and their connections are
+accepted without a manual approval step. A client VPC reaches the mesh with an
+interface endpoint, plus its own private hosted zone that points the canonical
+names at that endpoint. The VPCs' CIDRs may overlap.
+
+```bash
+# The endpoint service name, from SSM (also the EndpointServiceName stack output)
+SVC=$(aws ssm get-parameter --name /demo-mesh/endpointServiceName \
+  --region us-west-2 --query Parameter.Value --output text)
+
+# The AZs it is offered in: the endpoint's subnets must be in these
+aws ec2 describe-vpc-endpoint-services --service-names $SVC --region us-west-2 \
+  --query 'ServiceDetails[0].AvailabilityZones'
+
+# Interface endpoint in the client VPC. Its security group admits TCP 8080 from the clients.
+aws ec2 create-vpc-endpoint --vpc-endpoint-type Interface --service-name $SVC \
+  --vpc-id <client-vpc> --subnet-ids <subnet-a> <subnet-b> \
+  --security-group-ids <endpoint-sg> --region us-west-2
+```
+
+Then, in a Route 53 private hosted zone `demo.mesh` associated with the client
+VPC, add a wildcard `*.demo.mesh` CNAME to the endpoint's regional DNS name (the
+first entry of its `DnsEntries`). From the client VPC, the same names and port
+work as inside the mesh VPC. The request goes client, endpoint, NLB, edge proxy,
+service:
+
+```bash
+curl http://features.demo.mesh:8080/health
+```
+
+PrivateLink carries TCP only, so `ping` gets no reply through the endpoint.
+
 ## Creating Services from the Command Line
 
 `scripts/mesh.sh` wraps the API, so no hand-written `awscurl` is needed. It works in bash and zsh, and needs `awscurl` plus credentials for the mesh account.
