@@ -1,6 +1,7 @@
 """The transformer's reads and writes: the registry, AWS Cloud Map, Amazon ECS and S3."""
 
 import hashlib
+import logging
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
@@ -58,8 +59,9 @@ def discover_endpoints(namespace_id, names, cluster):
 
     with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
         found = dict(zip(names, pool.map(tasks_of, names)))
-    keep = tasks_not_stopping(cluster, [task_id for tasks in found.values() for task_id, _ in tasks])
-    return {name: [task for task_id, task in tasks if task_id in keep] for name, tasks in found.items()}
+    task_ids = [task_id for tasks in found.values() for task_id, _ in tasks]
+    serving = tasks_not_stopping(cluster, task_ids)
+    return {name: [task for task_id, task in tasks if task_id in serving] for name, tasks in found.items()}
 
 
 def tasks_not_stopping(cluster, task_ids):
@@ -70,12 +72,18 @@ def tasks_not_stopping(cluster, task_ids):
     no event, so the next pass could come as late as the containers stopping,
     too late for callers to move off. Marking it to stop raises one, and a pass
     that leaves such tasks out moves callers off while the task still answers.
+
+    If ECS can't be asked, every task is kept: config still follows Cloud Map.
     """
-    keep = set()
-    for start in range(0, len(task_ids), DESCRIBE_BATCH):
-        tasks = ecs.describe_tasks(cluster=cluster, tasks=task_ids[start:start + DESCRIBE_BATCH])["tasks"]
-        keep.update(task["taskArn"].rsplit("/", 1)[1] for task in tasks if task["desiredStatus"] == "RUNNING")
-    return keep
+    serving = set()
+    try:
+        for start in range(0, len(task_ids), DESCRIBE_BATCH):
+            tasks = ecs.describe_tasks(cluster=cluster, tasks=task_ids[start:start + DESCRIBE_BATCH])["tasks"]
+            serving.update(task["taskArn"].rsplit("/", 1)[1] for task in tasks if task["desiredStatus"] == "RUNNING")
+    except ecs.exceptions.ClientError:
+        logging.getLogger(__name__).warning("DescribeTasks failed; keeping every task Cloud Map lists", exc_info=True)
+        return set(task_ids)
+    return serving
 
 
 def upload_if_changed(bucket, key, content):

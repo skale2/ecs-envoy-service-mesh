@@ -7,8 +7,10 @@ sent to it for the 4 s their next poll took: 219 503s at 200 TPS.
 """
 import os
 import sys
+import types
 
 import pytest
+from botocore.exceptions import ClientError
 
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
 for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
@@ -45,12 +47,16 @@ class FakeCloudMap:
 class FakeEcs:
     """DescribeTasks on a dict of task id -> (lastStatus, desiredStatus); ids it doesn't hold come back as failures."""
 
+    exceptions = types.SimpleNamespace(ClientError=ClientError)
+
     def __init__(self, statuses):
-        self.statuses, self.calls = statuses, []
+        self.statuses, self.calls, self.error = statuses, [], None
 
     def describe_tasks(self, cluster, tasks):
         assert 0 < len(tasks) <= 100, "ECS takes 1 to 100 tasks a call"
         self.calls.append((cluster, list(tasks)))
+        if self.error:
+            raise ClientError({"Error": {"Code": self.error}}, "DescribeTasks")
         return {"tasks": [{"taskArn": f"arn:aws:ecs:us-west-2:123456789012:task/mesh/{t}",
                            "lastStatus": self.statuses[t][0], "desiredStatus": self.statuses[t][1]}
                           for t in tasks if t in self.statuses],
@@ -107,3 +113,9 @@ def test_with_no_tasks_ecs_is_not_called(aws):
     assert aws_io.discover_endpoints("ns", ["idle", "not-in-cloud-map-yet"], CLUSTER) == {
         "idle": [], "not-in-cloud-map-yet": []}
     assert ecs.calls == []
+
+
+def test_if_ecs_cant_be_asked_every_task_cloud_map_lists_is_kept(aws):
+    ecs = aws({"orders": ["t1", "t2"]}, {"t1": RUNNING, "t2": ("DEACTIVATING", "STOPPED")})
+    ecs.error = "ThrottlingException"
+    assert ips(aws_io.discover_endpoints("ns", ["orders"], CLUSTER), "orders") == ["10.0.0.0", "10.0.0.1"]
