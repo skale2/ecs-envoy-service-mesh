@@ -1,12 +1,12 @@
 // Command demo is the sample service for the Envoy service mesh: one small
 // program that can become any service, configured entirely by environment.
 //
-//	GET  /health         liveness, for the ECS health check
-//	GET  /               answers as this service
-//	GET  /call/b/c/...   forwards along a chain: calls b with /call/c/...,
-//	                     and the last service in the chain answers /
-//	GET  /stats          this task's calls to each service it has called,
-//	                     with SELF_MEASURE=1 only (stats.go)
+//	GET  /health            liveness, for the ECS health check
+//	GET  /                  answers as this service
+//	GET  /forward/b/c/...   forwards along a chain: calls b with /forward/c/...,
+//	                        and the last service in the chain answers /
+//	GET  /stats             this task's calls to each service it has called,
+//	                        with SELF_MEASURE=1 only (stats.go)
 //
 // Any request takes ?delay=<ms> and ?size=<bytes>. They are passed along the
 // chain unchanged and applied by whichever service answers, so a load test
@@ -95,6 +95,9 @@ func main() {
 	})
 	http.HandleFunc("/{$}", answer)
 	http.HandleFunc("/stats", serveStats)
+	http.HandleFunc("/forward/{target}", forward)
+	http.HandleFunc("/forward/{target}/{rest...}", forward)
+	// The old name, which running load tests still use.
 	http.HandleFunc("/call/{target}", forward)
 	http.HandleFunc("/call/{target}/{rest...}", forward)
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -124,11 +127,15 @@ func answer(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, b)
 }
 
-// /call/b/c/d asks b for /call/c/d; the last service in the chain is asked for /.
+// /forward/b/c/d asks b for /forward/c/d; the last service in the chain is
+// asked for /.
 func forward(w http.ResponseWriter, r *http.Request) {
 	target, path := r.PathValue("target"), "/"
 	if rest := r.PathValue("rest"); rest != "" {
-		path = "/call/" + rest
+		// Passed on under the route it came in on, so a /call/ chain still
+		// works through services on an image that knows only /call/.
+		route, _, _ := strings.Cut(r.Pattern, "{")
+		path = route + rest
 	}
 	// A mesh service's address is just its name plus the mesh domain.
 	downstream := url.URL{Scheme: "http", Host: target + "." + meshDomain + ":" + targetPort, Path: path, RawQuery: r.URL.RawQuery}

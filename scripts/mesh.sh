@@ -29,7 +29,7 @@ mesh load delete <target>
   --nlb    no Envoy sidecar: the service gets an NLB of its own, to compare against
   --alb    the same, with an ALB, which balances per request as the mesh does
   <tps>    up to 1,000,000; split across as many load tasks as it takes
-  --path   a route like /call/b/c loads a chain: target -> b -> c'
+  --path   a route like /forward/b/c loads a chain: target -> b -> c'
 
 # Look up the API URL once and export it. This has to run in the caller's own
 # shell: inside $(...) or a pipeline the assignment would be made in a

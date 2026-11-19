@@ -88,7 +88,7 @@ aws ecs execute-command --cluster $CLUSTER --task $TASK \
 # Full round-trip: predict → sidecar → features → sidecar → predict
 aws ecs execute-command --cluster $CLUSTER --task $TASK \
   --container app --interactive --region us-west-2 \
-  --command "curl -s http://features.demo.mesh:8080/call/predict"
+  --command "curl -s http://features.demo.mesh:8080/forward/predict"
 # → {"service":"features","called":"predict","response":{"service":"predict",...}}
 ```
 
@@ -110,7 +110,7 @@ aws ssm start-session --target $BASTION --region us-west-2
 
 # Same DNS name, same port — traffic flows through the edge proxy instead of a sidecar:
 curl http://predict.demo.mesh:8080/health
-curl http://features.demo.mesh:8080/call/predict
+curl http://features.demo.mesh:8080/forward/predict
 ```
 
 ### Option 3: From another VPC (AWS PrivateLink)
@@ -156,7 +156,7 @@ PrivateLink carries TCP only, so `ping` gets no reply through the endpoint.
 source scripts/mesh.sh
 
 mesh create checkout               # the sample app; returns once it is routable
-mesh exec checkout curl -s http://predict.demo.mesh:8080/call/features
+mesh exec checkout curl -s http://predict.demo.mesh:8080/forward/features
 mesh scale checkout 20             # returns once all 20 tasks are running
 mesh list
 mesh delete checkout
@@ -176,12 +176,12 @@ A test runs on as many generator tasks as its TPS needs, up to 1,000,000 TPS on 
 
 ```bash
 mesh create a && mesh create b && mesh create c
-mesh load create a 1000 --path /call/b/c --delay 50    # load -> a -> b -> c, 50 ms at c
+mesh load create a 1000 --path /forward/b/c --delay 50    # load -> a -> b -> c, 50 ms at c
 mesh load watch a
 mesh load delete a
 ```
 
-The sample app forwards along any `/call/...` path: `a` receives `/call/b/c`, asks `b` for `/call/c`, and `b` asks `c` for `/`. `--delay` and `--resp` set the latency and response size of whichever service ends the path, so every hop before it adds only what forwarding costs. `--req` sends a request body of that size.
+The sample app forwards along any `/forward/...` path: `a` receives `/forward/b/c`, asks `b` for `/forward/c`, and `b` asks `c` for `/`. `--delay` and `--resp` set the latency and response size of whichever service ends the path, so every hop before it adds only what forwarding costs. `--req` sends a request body of that size.
 
 Measured through the mesh on t3.xlarge, 2 tasks per service, with every hop going through its caller's Envoy sidecar (median of the 30-second windows):
 
