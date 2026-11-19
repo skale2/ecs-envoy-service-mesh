@@ -6,6 +6,9 @@ export const ENVOY_LISTENER_PORT = 15000;
 /** Envoy's admin interface port — exposes /ready health check and operational endpoints. */
 export const ENVOY_ADMIN_PORT = 9901;
 
+/** CPU units the app container and the Envoy sidecar each reserve, unless a service asks for more. */
+export const DEFAULT_CONTAINER_CPU = 256;
+
 /** Default application container port when not explicitly configured. */
 export const DEFAULT_APP_PORT = 8080;
 

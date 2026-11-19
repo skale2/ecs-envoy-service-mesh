@@ -8,6 +8,7 @@ import {
   CLOUDWATCH_AGENT_IMAGE,
   CLOUDWATCH_STATSD_PORT,
   DEFAULT_APP_PORT,
+  DEFAULT_CONTAINER_CPU,
   ENVOY_ADMIN_PORT,
   ENVOY_LISTENER_PORT,
 } from './constants';
@@ -34,6 +35,11 @@ export interface MeshServiceProps {
   routable?: boolean;
   /** The change this deploy makes, recorded on the service's registry row. */
   revision?: string;
+  /**
+   * CPU units the app container and the Envoy sidecar each reserve, 1:1,
+   * since Envoy works as hard as the app. Default 256.
+   */
+  containerCpu?: number;
   /**
    * 'envoy', the default, gives every task an Envoy sidecar. 'nlb' and 'alb'
    * run the app alone behind a load balancer of its own, the conventional
@@ -66,7 +72,7 @@ export class MeshService extends Construct {
     });
     const app = addApp(this, taskDef, props, appPort, logging);
     if (withSidecar) {
-      const envoy = addEnvoy(this, taskDef, mesh, name, logging);
+      const envoy = addEnvoy(this, taskDef, mesh, name, logging, props.containerCpu ?? DEFAULT_CONTAINER_CPU);
       // The app starts only once Envoy is healthy, which is after the iptables
       // rules are in place, so no call of the app's can bypass the mesh.
       app.addContainerDependencies({
@@ -172,7 +178,7 @@ function addApp(
     image: ecs.ContainerImage.fromRegistry(props.appImage),
     essential: true,
     memoryLimitMiB: 256,
-    cpu: 256,
+    cpu: props.containerCpu ?? DEFAULT_CONTAINER_CPU,
     environment: {
       APP_PORT: port,
       SERVICE_NAME: props.serviceName,
@@ -198,7 +204,7 @@ function addApp(
 
 function addEnvoy(
   scope: Construct, taskDef: ecs.TaskDefinition, mesh: MeshRef, name: string,
-  logging: Logging,
+  logging: Logging, cpu: number,
 ) {
   // nosec: NET_ADMIN and NET_RAW are what iptables needs, for this container
   // only. Envoy itself runs as UID 101.
@@ -211,7 +217,7 @@ function addEnvoy(
     image: ecs.ContainerImage.fromRegistry(mesh.envoyImageUri),
     essential: true,
     memoryLimitMiB: 256,
-    cpu: 256,
+    cpu,
     linuxParameters,
     environment: {
       S3_BUCKET: mesh.xdsBucket,

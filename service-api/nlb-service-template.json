@@ -105,6 +105,23 @@
       "Type": "String",
       "Default": "none",
       "Description": "The change this deploy makes"
+    },
+    "ContainerCpu": {
+      "Type": "Number",
+      "Default": 256,
+      "Description": "CPU units the app container and the Envoy sidecar each reserve",
+      "MaxValue": 2016,
+      "MinValue": 128
+    }
+  },
+  "Conditions": {
+    "DefaultContainerCpu": {
+      "Fn::Equals": [
+        {
+          "Ref": "ContainerCpu"
+        },
+        "256"
+      ]
     }
   },
   "Resources": {
@@ -136,7 +153,15 @@
       "Properties": {
         "ContainerDefinitions": [
           {
-            "Cpu": 256,
+            "Cpu": {
+              "Fn::If": [
+                "DefaultContainerCpu",
+                256,
+                {
+                  "Ref": "ContainerCpu"
+                }
+              ]
+            },
             "Environment": [
               {
                 "Name": "APP_PORT",
