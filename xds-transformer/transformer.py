@@ -1,8 +1,8 @@
 """The mesh's control plane: one AWS Lambda function.
 
 It reads which services exist (the registry, in DynamoDB) and where their tasks
-are (AWS Cloud Map), turns that into Envoy config, and writes it to S3, where
-every proxy in the mesh picks it up.
+are (AWS Cloud Map), turns that into the four files cds, eds, lds and rds.yaml,
+and writes them to the S3 bucket, where every proxy in the mesh picks them up.
 """
 
 import logging
@@ -16,12 +16,12 @@ from envoy_config import (
     build_routes_config,
 )
 
-BUCKET = os.environ["S3_BUCKET"]
-NAMESPACE_ID = os.environ["CLOUDMAP_NAMESPACE_ID"]
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
+NAMESPACE_ID = os.environ["CLOUDMAP_NAMESPACE_ID"]
+CLUSTER = os.environ["CLUSTER_ARN"]
+BUCKET = os.environ["S3_BUCKET"]
 MESH_DOMAIN = os.environ["MESH_DOMAIN"]
 REGION = os.environ["AWS_REGION"]
-CLUSTER = os.environ["CLUSTER_ARN"]
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -34,39 +34,45 @@ def handler(event, context):
     land here, and the event is never read: deriving everything makes the
     function idempotent, so a missed event costs only latency.
     """
-    services = {name: s for name, s in aws_io.read_registry(REGISTRY_TABLE).items() if routable(s) or starting(s)}
+    registry = aws_io.read_registry(REGISTRY_TABLE)
+    services = {name: s for name, s in registry.items() if routable(s) or starting(s)}
     generate_and_upload(services)
     return {"statusCode": 200, "body": f"generated config for {len(services)} services"}
 
 
 def routable(service):
-    """Whether callers can be sent to a service: its stack has made it READY,
-    or it is UPDATING and still serving, and its row holds what a route needs,
-    a port, and an address if a load balancer fronts it. A service that is
-    FAILED or DELETING is left out; one that is CREATING, see starting."""
+    """Whether callers can be sent to the service now.
+
+    It is READY, or UPDATING and still serving, and its row holds what a route
+    needs: a port, and an address if a load balancer fronts it. FAILED and
+    DELETING services are never routed; a CREATING one may be, see starting.
+    """
     return (service["status"] in ("READY", "UPDATING") and service["port"] is not None
             and (service["proxy"] == "envoy" or service["address"] is not None))
 
 
 def starting(service):
-    """Whether a service is still being created, behind its own sidecars: it
-    is routed once Cloud Map lists one of its tasks, without waiting for its
-    stack to finish."""
-    return service["status"] == "CREATING" and service["port"] is not None and service["proxy"] == "envoy"
+    """Whether the service is a mesh service still being created.
+
+    It is routed as soon as Cloud Map lists one of its tasks, without waiting
+    for its stack to finish.
+    """
+    return (service["status"] == "CREATING" and service["port"] is not None
+            and service["proxy"] == "envoy")
 
 
 def generate_and_upload(services):
-    """Write the mesh's four files to S3, endpoints first.
+    """Write the four files to the S3 bucket, eds.yaml first.
 
     Envoy rejects a cds.yaml that names a cluster whose endpoints aren't there
     yet, so a new service's endpoints go up before its cluster does.
     """
-    names = sorted(services)
     balanced = load_balancer_addresses(services)
-    mesh_services = [name for name in names if name not in balanced]
-    endpoints = aws_io.discover_endpoints(NAMESPACE_ID, mesh_services, CLUSTER)
-    names = [name for name in names if not starting(services[name]) or endpoints[name]]
-    endpoints = {name: tasks for name, tasks in endpoints.items() if name in names}
+    mesh_services = [name for name in sorted(services) if name not in balanced]
+    tasks = aws_io.discover_endpoints(NAMESPACE_ID, mesh_services, CLUSTER)
+    # A starting service gets no cluster until it has a task to send callers to.
+    names = [name for name in sorted(services) if not starting(services[name]) or tasks[name]]
+    endpoints = {name: tasks[name] for name in names if name in tasks}
 
     files = [
         ("mesh/eds.yaml", build_endpoints_config(endpoints, REGION)),
@@ -82,9 +88,9 @@ def generate_and_upload(services):
 def load_balancer_addresses(services):
     """{name: (DNS name, port)} for the services behind a load balancer.
 
-    A service with no sidecar sits behind an NLB or an ALB of its own, and
-    records its address in the registry. Either way the mesh reaches it the
-    same way, by that name, so the two need no telling apart here.
+    A service without a sidecar sits behind an NLB or an ALB of its own, whose
+    DNS name its row holds. The mesh reaches both kinds the same way, by that
+    name, so they need no telling apart here.
     """
     balanced = {}
     for name, service in services.items():

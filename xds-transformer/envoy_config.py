@@ -1,9 +1,11 @@
-"""The mesh's Envoy config, as plain dicts in Envoy's v3 API.
+"""The four files, as plain dicts in Envoy's v3 API.
 
-Every proxy in the mesh reads the same four files:
+transformer.py builds them from the registry and Cloud Map, aws_io writes them
+to the S3 bucket as YAML, and every proxy in the mesh reads the same four:
 
     cds.yaml   the clusters, one per service
-    eds.yaml   each service's tasks, grouped by zone
+    eds.yaml   each service's tasks, grouped by zone; refresh.py splits it
+               into eds/<service>.yaml, the file each cluster points at
     lds.yaml   the listener on :15000
     rds.yaml   the routes, from Host header to cluster
 """
@@ -24,14 +26,14 @@ ROUTER = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"
 # cds.yaml: the clusters
 # ---------------------------------------------------------------------------
 
-def build_clusters_config(services, balanced):
+def build_clusters_config(names, balanced):
     """One cluster per service, plus a passthrough for everything outside the mesh.
 
     A service in `balanced`, {name: (DNS name, port)}, has no sidecar and is
     reached through the load balancer in front of it.
     """
     clusters = []
-    for name in services:
+    for name in names:
         if name in balanced:
             address, port = balanced[name]
             clusters.append(build_balancer_cluster(name, address, port))
@@ -131,11 +133,6 @@ def build_load_assignment(name, tasks, region):
     return {"@type": LOAD_ASSIGNMENT, "cluster_name": name, "endpoints": localities}
 
 
-def endpoint(address, port):
-    socket = {"address": address, "port_value": port}
-    return {"endpoint": {"address": {"socket_address": socket}}}
-
-
 # ---------------------------------------------------------------------------
 # lds.yaml: the listener
 # ---------------------------------------------------------------------------
@@ -173,23 +170,18 @@ def build_listeners_config():
 # rds.yaml: the routes
 # ---------------------------------------------------------------------------
 
-def build_routes_config(services, mesh_domain):
+def build_routes_config(names, mesh_domain):
     """A virtual host per service, matched by Host header; anything else
     passes through, so a sidecar never blocks traffic leaving the mesh."""
     hosts = []
-    for name in services:
-        # Clients put a non-standard port in the Host header, and Envoy treats
-        # "name" and "name:port" as different domains.
+    for name in names:
+        # A call to name:8080 carries the port in its Host header, and Envoy
+        # matches "name" and "name:port" as different domains.
         domains = [f"{name}.{mesh_domain}", f"{name}.{mesh_domain}:*"]
         hosts.append(virtual_host(name, domains, name))
     hosts.append(virtual_host("passthrough", ["*"], "passthrough"))
     routes = {"@type": ROUTES, "name": "egress_route", "virtual_hosts": hosts}
     return {"resources": [routes]}
-
-
-def from_file(name):
-    """A config source that Envoy reads from a file and reloads when it's replaced."""
-    return {"path_config_source": {"path": f"{CONFIG_DIR}/{name}"}}
 
 
 def virtual_host(name, domains, cluster):
@@ -198,3 +190,17 @@ def virtual_host(name, domains, cluster):
         "domains": domains,
         "routes": [{"match": {"prefix": "/"}, "route": {"cluster": cluster}}],
     }
+
+
+# ---------------------------------------------------------------------------
+# Pieces more than one file uses
+# ---------------------------------------------------------------------------
+
+def endpoint(address, port):
+    socket = {"address": address, "port_value": port}
+    return {"endpoint": {"address": {"socket_address": socket}}}
+
+
+def from_file(name):
+    """A config source that Envoy reads from a file and reloads when it's replaced."""
+    return {"path_config_source": {"path": f"{CONFIG_DIR}/{name}"}}
