@@ -14,14 +14,13 @@
 //
 // The program has no idea a mesh exists. It calls b.demo.mesh like any
 // hostname; iptables in the task sends the connection to the local Envoy
-// sidecar, and Envoy routes it to one of b's tasks. Run without a sidecar,
-// behind a load balancer, the same call goes to that balancer instead, and
-// /stats is the only record of it: what Envoy would otherwise count for free.
+// sidecar, and Envoy routes it to one of b's tasks and counts the call. Run
+// without a sidecar, behind a load balancer, the same call goes to that
+// balancer instead, and nothing counts it for the service. stats.go is the
+// counting such a service has to do for itself.
 //
-// Every answer carries the answering task's zone in X-Zone, and a caller
-// counts how many of its answers came back from its own zone. That is the one
-// number measured the same way whichever proxy is in the path, so the three
-// can be compared directly.
+// Every answer carries the answering task's zone in X-Zone, so a caller can
+// tell whether the call stayed in its own zone.
 package main
 
 import (
@@ -30,14 +29,11 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -49,7 +45,7 @@ var (
 )
 
 // The zone this task runs in, from the ECS task metadata endpoint. Empty off
-// ECS, which only means the zone columns stay empty.
+// ECS, which leaves out the X-Zone header and the zone counts.
 func taskZone() string {
 	base := os.Getenv("ECS_CONTAINER_METADATA_URI_V4")
 	if base == "" {
@@ -86,68 +82,6 @@ type body struct {
 var client = &http.Client{
 	Timeout:   10 * time.Second,
 	Transport: &http.Transport{MaxIdleConnsPerHost: 1024, IdleConnTimeout: 90 * time.Second},
-}
-
-// Calls to one service: running totals, and the latest latencies, kept in a
-// ring so a percentile reflects recent traffic rather than all of it.
-type calls struct {
-	mu                sync.Mutex
-	requests, errors  uint64
-	sameZone, offZone uint64
-	recentMs          [2048]float64
-	n                 int
-}
-
-var outbound sync.Map // target name -> *calls
-
-// servedBy is the answering task's zone, empty when it didn't report one.
-func record(target string, took time.Duration, failed bool, servedBy string) {
-	c, _ := outbound.LoadOrStore(target, &calls{})
-	stats := c.(*calls)
-	stats.mu.Lock()
-	defer stats.mu.Unlock()
-	stats.requests++
-	if failed {
-		stats.errors++
-	}
-	if servedBy != "" && zone != "" {
-		if servedBy == zone {
-			stats.sameZone++
-		} else {
-			stats.offZone++
-		}
-	}
-	stats.recentMs[stats.n%len(stats.recentMs)] = float64(took.Microseconds()) / 1000
-	stats.n++
-}
-
-// The same shape the dashboard reads from Envoy: per target, the totals and
-// recent p50 and p99.
-func serveStats(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{}
-	outbound.Range(func(target, c any) bool {
-		stats := c.(*calls)
-		stats.mu.Lock()
-		recent := slices.Clone(stats.recentMs[:min(stats.n, len(stats.recentMs))])
-		requests, errors := stats.requests, stats.errors
-		sameZone, offZone := stats.sameZone, stats.offZone
-		stats.mu.Unlock()
-		slices.Sort(recent)
-		at := func(p float64) float64 { return recent[int(p*float64(len(recent)-1))] }
-		edge := map[string]any{
-			"requests": requests, "errors": errors,
-			"p50Ms": at(0.50), "p99Ms": at(0.99),
-			"sameZone": sameZone, "offZone": offZone,
-		}
-		if zoned := sameZone + offZone; zoned > 0 {
-			edge["sameZonePct"] = math.Round(float64(sameZone)*1000/float64(zoned)) / 10
-		}
-		out[target.(string)] = edge
-		return true
-	})
-	data, _ := json.Marshal(out)
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(data)
 }
 
 func main() {
