@@ -422,6 +422,10 @@ def _app(task):
     return next((c for c in task["containers"] if c["name"] == "app"), {})
 
 
+def _envoy(task):
+    return next((c for c in task["containers"] if c["name"] == "envoy"), {})
+
+
 def _pick_task(name, task_id):
     """(task, None) for the task to run on, or (None, a 404 response).
 
@@ -462,18 +466,21 @@ def execute_command(name, cmd, task_id=None):
     on the host, and the host runs the SSM agent. So: find the task's host and
     the app container's ID, then `docker exec` there through SSM SendCommand.
     A caller that names a task gets that task every time; the response says
-    which task ran the command either way.
+    which task ran the command either way. An iptables listing runs in the
+    task's envoy container instead (see _iptables).
     """
     if not cmd:
         raise BadRequest("command is required")
+    listing = _iptables(cmd)
 
     for attempt in (1, 2):
         task, error = _pick_task(name, task_id)
         if error:
             return error
-        if not _app(task).get("runtimeId"):
-            return _resp(409, {"error": "app container not ready yet"})
-        inv = _run(task, cmd)
+        container = "envoy" if listing else "app"
+        if not (_envoy(task) if listing else _app(task)).get("runtimeId"):
+            return _resp(409, {"error": f"{container} container not ready yet"})
+        inv = _run(task, cmd, listing)
         # A cached task can be gone by now: try once more with fresh lookups,
         # or for a pinned task, say it has stopped.
         if inv is None and attempt == 1 and task_id is None:
@@ -492,6 +499,51 @@ def execute_command(name, cmd, task_id=None):
     })
 
 
+IPTABLES_TABLES = ("filter", "nat", "mangle", "raw")
+IPTABLES_CHAIN_RE = re.compile(r"^[A-Z][A-Z0-9_-]{0,28}$")
+IPTABLES_FLAGS = ("-n", "-v", "-x", "--line-numbers")
+IPTABLES_GRAMMAR = ("iptables [-t filter|nat|mangle|raw] (-L|-S) [CHAIN] [-n] [-v] [-x] [--line-numbers], "
+                    "or iptables-save [-t filter|nat|mangle|raw]")
+
+
+def _iptables(cmd):
+    """The words of an iptables listing, or None if cmd isn't iptables.
+
+    The app container can't read the task's iptables rules: it has no
+    NET_ADMIN. The envoy container shares the task's network namespace and has
+    it, so a listing runs there, as root. Only listings: anything else that
+    starts with iptables is refused, before it gets near a host.
+    """
+    words = cmd.split()
+    if not words or words[0] not in ("iptables", "iptables-save"):
+        return None
+
+    def refuse(why):
+        raise BadRequest(f"{why}: iptables here only lists, as {IPTABLES_GRAMMAR}, and is never piped or chained")
+
+    save, seen, i = words[0] == "iptables-save", set(), 1
+    while i < len(words):
+        word = words[i]
+        if word in seen:
+            refuse(f"{word} is given twice")
+        seen.add(word)
+        if word == "-t":
+            if i + 1 == len(words) or words[i + 1] not in IPTABLES_TABLES:
+                refuse("-t takes filter, nat, mangle or raw")
+            i += 1
+        elif not save and word in ("-L", "-S"):
+            if {"-L", "-S"} <= seen:
+                refuse("give -L or -S, not both")
+            if i + 1 < len(words) and IPTABLES_CHAIN_RE.match(words[i + 1]):
+                i += 1  # its chain
+        elif save or word not in IPTABLES_FLAGS:
+            refuse(f"'{word}' isn't allowed")
+        i += 1
+    if not save and not seen & {"-L", "-S"}:
+        refuse("give -L or -S")
+    return words
+
+
 DOCKER_GONE = re.compile(r"^Error response from daemon: (No such container|[Cc]ontainer \S+ is not running)",
                          re.MULTILINE)
 
@@ -500,19 +552,24 @@ DOCKER_GONE = re.compile(r"^Error response from daemon: (No such container|[Cc]o
 POLL_SECONDS = (0.3, 0.3, 0.5, 0.5)
 
 
-def _run(task, cmd):
+def _run(task, cmd, listing=None):
     """The command's invocation, as far as it got in the time there is, or None
     if the task's container or host is gone (and the cached lookups with it)."""
-    app = _app(task)
     try:
         instance_id = _instance_id(task["containerInstanceArn"])
-        # The command goes to `sh -c` inside the container as one argument, so
-        # pipes and quoting behave as they would in a local shell.
-        quoted = "'" + cmd.replace("'", "'\\''") + "'"
+        if listing:
+            # As root, with the envoy container's NET_ADMIN. Every word is one
+            # _iptables allows, and no shell reads them in the container.
+            line = f"docker exec -u 0 {_envoy(task)['runtimeId']} {' '.join(listing)}"
+        else:
+            # The command goes to `sh -c` inside the container as one argument, so
+            # pipes and quoting behave as they would in a local shell.
+            quoted = "'" + cmd.replace("'", "'\\''") + "'"
+            line = f"docker exec {_app(task)['runtimeId']} sh -c {quoted}"
         command_id = ssm.send_command(
             InstanceIds=[instance_id],
             DocumentName="AWS-RunShellScript",
-            Parameters={"commands": [f"docker exec {app['runtimeId']} sh -c {quoted}"]},
+            Parameters={"commands": [line]},
             TimeoutSeconds=30,
             OutputS3BucketName=COMMAND_OUTPUT_BUCKET,
             OutputS3KeyPrefix=COMMAND_OUTPUT_PREFIX,

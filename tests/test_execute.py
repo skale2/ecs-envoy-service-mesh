@@ -300,3 +300,41 @@ def test_text_output_of_a_megabyte_is_not_cut_to_fit(monkeypatch, ssm):
 def test_a_response_keeps_non_ascii_characters_as_they_are():
     # Escaped, each would take 6 bytes in the body and 7 once Lambda encodes the response.
     assert handler._resp(200, {"stdout": "é"})["body"] == '{"stdout": "é"}'
+
+
+# --------------------------------------------------------------------------- iptables: list-only, in the envoy container
+
+@pytest.mark.parametrize("cmd", [
+    "iptables -t nat -L -n -v", "iptables -S", "iptables -L ENVOY_EGRESS -n -v -x --line-numbers",
+    "iptables -t nat -S ENVOY_EGRESS", "iptables -n -L", "iptables-save", "iptables-save -t nat",
+])
+def test_an_iptables_listing_runs_as_root_in_the_envoy_container(ecs, ssm, cmd):
+    assert handler.execute_command("envoy-b", cmd, SECOND)["statusCode"] == 200
+    assert ssm.calls["send"][0]["Parameters"]["commands"] == [f"docker exec -u 0 556b6 {cmd}"]
+
+
+@pytest.mark.parametrize("cmd", [
+    "iptables", "iptables -A INPUT -j DROP", "iptables -I INPUT 1", "iptables -D INPUT 1", "iptables -R INPUT 1",
+    "iptables -F", "iptables -t nat -F", "iptables -X", "iptables -N FOO", "iptables -P INPUT DROP", "iptables -Z",
+    "iptables -E A B", "iptables -L -j DROP", "iptables -L INPUT -A INPUT", "iptables -L -S", "iptables -L -L",
+    "iptables -nvL", "iptables -t security -L", "iptables -t", "iptables -L lowercase", "iptables --flush",
+    "iptables -L; reboot", "iptables -L | grep ENVOY", "iptables -L && reboot", "iptables -L $(reboot)",
+    "iptables -L `reboot`", "iptables -L > /tmp/x", "iptables-save -c", "iptables-save -f /tmp/x",
+    "iptables-save | sh", "iptables-save -t nat -t raw", "iptables-save -L", "iptables-save -n",
+])
+def test_anything_but_a_listing_is_refused_before_it_reaches_a_host(ecs, ssm, cmd):
+    with pytest.raises(handler.BadRequest, match="iptables here only lists"):
+        handler.execute_command("envoy-b", cmd, SECOND)
+    assert ssm.calls["send"] == []
+
+
+@pytest.mark.parametrize("cmd", ["hostname", "cat /proc/net/ip_tables_names", "sudo iptables -L", "iptables-legacy -L"])
+def test_other_commands_still_run_in_the_app_container(ecs, ssm, cmd):
+    handler.execute_command("envoy-b", cmd, SECOND)
+    assert ssm.calls["send"][0]["Parameters"]["commands"][0].startswith("docker exec a7286 sh -c ")
+
+
+def test_a_listing_waits_for_the_envoy_container(ecs, ssm):
+    ecs.tasks[SECOND]["containers"][0]["runtimeId"] = None
+    resp = handler.execute_command("envoy-b", "iptables -S", SECOND)
+    assert resp["statusCode"] == 409 and "envoy" in resp["body"]
