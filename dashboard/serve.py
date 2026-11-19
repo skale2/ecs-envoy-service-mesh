@@ -2,10 +2,12 @@
 
     python3 dashboard/serve.py
 
-The page polls /api/graph and /api/load, and fetches /api/load/<target> when
-you click a load generator. This forwards those read-only requests to the mesh
-API, signed with your local AWS credentials, so no credentials reach the
-browser. It listens on loopback only, and forwards nothing else.
+The page polls /api/graph and /api/load, fetches /api/load/<target> when you
+click a load generator, and /api/services/<name>/metrics[/<target>]?minutes=N
+when you click a service or a call between two. This forwards those read-only
+requests to the mesh API, signed with your local AWS credentials, so no
+credentials reach the browser. It listens on loopback only, and forwards
+nothing else.
 
 Needs botocore (installed with awscurl). The API URL comes from MESH_API if
 set, otherwise from the mesh stack's outputs.
@@ -24,7 +26,8 @@ from botocore.session import Session
 REGION = os.environ.get("MESH_REGION", "us-west-2")
 PORT = int(os.environ.get("DASHBOARD_PORT", "8000"))
 PAGE = pathlib.Path(__file__).parent / "index.html"
-FORWARDED = re.compile(r"^/api(/graph|/load|/load/[a-z][a-z0-9-]{1,30})$")
+NAME = r"[a-z][a-z0-9-]{1,40}"
+FORWARDED = re.compile(rf"^/api(/graph|/load|/load/[a-z][a-z0-9-]{{1,30}}|/services/{NAME}/metrics(?:/{NAME})?(?:\?minutes=\d{{1,4}})?)$")
 
 session = Session()
 
