@@ -115,9 +115,13 @@ export class Mesh extends Construct {
     );
 
     const userData = ec2.UserData.forLinux();
-    // ECS_IMAGE_PULL_BEHAVIOR stays at its default, which checks the registry:
-    // prefer-cached matches on tag, so a mutable tag like :latest would go stale.
     userData.addCommands('echo ECS_ENABLE_TASK_ENI_TRUNKING=true >> /etc/ecs/ecs.config');
+    // A task starts from the image the host already has, which the boot
+    // pre-pull below fetches, instead of asking the registry first (about 10 s
+    // per task). The mesh's own images are tagged by content hash, so a cached
+    // copy is never stale. The CloudWatch agent's :latest is the exception: a
+    // host keeps the copy it pulled when it booted.
+    userData.addCommands('echo ECS_IMAGE_PULL_BEHAVIOR=prefer-cached >> /etc/ecs/ecs.config');
     // Envoy holds an inotify instance per file it watches, one per service's
     // endpoints, and every sidecar runs as UID 101. Linux's default of 128 per
     // user runs out with a few sidecars on a host, and Envoy aborts.
