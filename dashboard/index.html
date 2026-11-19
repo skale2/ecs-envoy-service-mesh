@@ -35,56 +35,55 @@
     table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     th, td { padding: 3px 0 3px 10px; text-align: right; font-weight: 400; }
     th:first-child, td:first-child { padding-left: 0; text-align: left; }
-    /* Hover card: one at a time, beside the pointer, sized for a projector
-       at the back of a dark room. --k is a kind's colour. */
+    /* Hover card: one at a time, beside the pointer. --k is a kind's colour. */
     #tip {
-      position: fixed; left: 0; top: 0; z-index: 3; width: 500px; padding: 18px 22px 20px;
-      display: none; pointer-events: none; line-height: 1.3; font-size: 14px;
-      background: #161616; border: 1px solid #343330; border-top: 4px solid var(--accent);
-      border-radius: 14px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
+      position: fixed; left: 0; top: 0; z-index: 3; width: 388px; padding: 14px 16px 16px;
+      display: none; pointer-events: none; line-height: 1.3; font-size: 12px;
+      background: #161616; border: 1px solid #343330; border-top: 3px solid var(--accent);
+      border-radius: 12px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
     }
     #tip.on { display: block; animation: tip-in .14s ease-out; }
     @keyframes tip-in { from { opacity: 0; translate: 0 6px; } }
     #tip svg { display: block; overflow: visible; }
-    .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 22px; font-weight: 600; }
+    .head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 18px; font-weight: 600; }
     .head .to { color: var(--muted); font-weight: 400; }
-    .who { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
-    .who i, .chip i { width: 12px; height: 12px; border-radius: 50%; background: var(--k); box-shadow: 0 0 12px var(--k); }
+    .who { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+    .who i, .chip i { width: 10px; height: 10px; border-radius: 50%; background: var(--k); box-shadow: 0 0 10px var(--k); }
     .pill {
-      margin-left: auto; padding: 4px 12px; border-radius: 999px; white-space: nowrap;
-      font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+      margin-left: auto; padding: 3px 10px; border-radius: 999px; white-space: nowrap;
+      font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
       background: color-mix(in srgb, var(--k) 16%, transparent); border: 1px solid color-mix(in srgb, var(--k) 60%, transparent);
     }
     .label {
-      display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 18px 0 6px;
-      font-size: 14px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+      display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 14px 0 5px;
+      font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
     }
     .label em { font-style: normal; letter-spacing: normal; text-transform: none; font-weight: 400; }
-    .big { font-size: 47px; font-weight: 600; line-height: 1; }
-    .mid { font-size: 28px; font-weight: 600; line-height: 1.1; }
-    .unit { margin-left: 8px; color: var(--muted); font-size: 14px; }
-    .row { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; }
-    .pair { display: flex; gap: 32px; align-items: baseline; margin-bottom: 2px; }
-    .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .big { font-size: 36px; font-weight: 600; line-height: 1; }
+    .mid { font-size: 22px; font-weight: 600; line-height: 1.1; }
+    .unit { margin-left: 6px; color: var(--muted); font-size: 12px; }
+    .row { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; }
+    .pair { display: flex; gap: 24px; align-items: baseline; margin-bottom: 2px; }
+    .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
     .timed {
-      display: flex; align-items: center; gap: 14px; margin-top: 14px; padding: 10px 14px 8px 8px; border-radius: 12px;
+      display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 8px 12px 6px 6px; border-radius: 10px;
       background: color-mix(in srgb, var(--k) 13%, transparent); border: 1px solid color-mix(in srgb, var(--k) 50%, transparent);
     }
-    .timed b { display: block; font-size: 19px; }
-    .timed span { color: var(--muted); font-size: 14px; }
+    .timed b { display: block; font-size: 15px; }
+    .timed span { color: var(--muted); font-size: 12px; }
     .tag {
-      padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; letter-spacing: normal;
+      padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: normal;
       text-transform: none; color: var(--text); white-space: nowrap;
       background: color-mix(in srgb, var(--k) 16%, transparent); border: 1px solid color-mix(in srgb, var(--k) 60%, transparent);
     }
-    .keys { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 10px; color: var(--muted); }
-    .key { display: inline-block; width: 16px; height: 10px; margin-right: 8px; border-radius: 2px; background: var(--k); }
-    .foot { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 18px; min-height: 34px; }
-    .zone { display: flex; align-items: center; gap: 12px; }
-    .ok { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; color: var(--muted); }
+    .keys { display: flex; flex-wrap: wrap; gap: 3px 16px; margin-top: 8px; color: var(--muted); }
+    .key { display: inline-block; width: 12px; height: 8px; margin-right: 6px; border-radius: 2px; background: var(--k); }
+    .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; min-height: 28px; }
+    .zone { display: flex; align-items: center; gap: 10px; }
+    .ok { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); }
     .err {
-      display: inline-flex; align-items: center; gap: 8px; margin-left: auto; padding: 5px 14px 5px 10px; border-radius: 999px;
-      font-size: 16px; font-weight: 600; color: var(--text);
+      display: inline-flex; align-items: center; gap: 6px; margin-left: auto; padding: 4px 11px 4px 8px; border-radius: 999px;
+      font-size: 13px; font-weight: 600; color: var(--text);
       background: color-mix(in srgb, var(--slower) 16%, transparent); border: 1px solid color-mix(in srgb, var(--slower) 65%, transparent);
     }
     .err svg { color: var(--slower); }
@@ -92,62 +91,65 @@
     .err.loud .bang { stroke: var(--slower); }
     .err.loud { background: var(--slower); border-color: var(--slower); color: #141414; }
     .err.loud svg { color: #141414; }
-    .tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 12px; }
-    .tasks i { width: 14px; height: 14px; border-radius: 3px; background: var(--k); }
-    .tasks span { margin-left: 10px; color: var(--muted); }
-    .chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; font-size: 16px; }
+    .tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-top: 10px; }
+    .tasks i { width: 11px; height: 11px; border-radius: 2px; background: var(--k); }
+    .tasks span { margin-left: 8px; color: var(--muted); }
+    .chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 5px; font-size: 13px; }
     .chain .to { color: var(--muted); }
-    .chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 9px; border-radius: 8px; background: #262523; }
-    .chip i { width: 10px; height: 10px; }
-    .delay { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; color: var(--muted); }
-    .mono { margin-top: 8px; font: 13px "Amazon Ember Mono", "Amazon Ember Monospace", ui-monospace, Menlo, monospace; color: var(--muted); }
-    .steps { margin-top: 10px; font-size: 15px; }
-    .steps td { padding: 3px 0 3px 12px; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 7px; border-radius: 6px; background: #262523; }
+    .chip i { width: 8px; height: 8px; }
+    .delay { display: inline-flex; align-items: center; gap: 5px; margin-left: 4px; color: var(--muted); }
+    .mono { margin-top: 6px; font: 11px "Amazon Ember Mono", "Amazon Ember Monospace", ui-monospace, Menlo, monospace; color: var(--muted); }
+    .steps { margin-top: 8px; font-size: 13px; }
+    .steps td { padding: 2px 0 2px 10px; }
     .steps td:first-child { padding-left: 0; }
     .steps td:last-child { font-weight: 600; }
-    /* Detail view: a node or edge, clicked. Projector sizes, like the hover card. */
+    /* Detail view: a node or edge, clicked. Sized to match the hover card. */
     #detail {
-      position: fixed; top: 16px; right: 16px; z-index: 2; width: min(1180px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
-      box-sizing: border-box; overflow-y: auto; padding: 22px 28px 28px; display: none; font-size: 16px; line-height: 1.3;
-      background: #161616; border: 1px solid #343330; border-top: 4px solid var(--accent);
-      border-radius: 14px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
+      position: fixed; top: 16px; right: 16px; z-index: 2; width: min(820px, 55vw); max-height: calc(100vh - 32px);
+      box-sizing: border-box; overflow-y: auto; padding: 16px 20px 20px; display: none; font-size: 12px; line-height: 1.3;
+      background: #161616; border: 1px solid #343330; border-top: 3px solid var(--accent);
+      border-radius: 12px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
     }
     #detail.on { display: block; animation: tip-in .18s ease-out; }
     #detail svg { display: block; overflow: visible; }
-    #detail .top { display: flex; align-items: flex-start; gap: 16px; }
-    #detail .top .head { flex: 1; font-size: 30px; }
-    #detail .sub { margin-top: 6px; color: var(--muted); font-size: 18px; }
+    #detail .top { display: flex; align-items: flex-start; gap: 12px; }
+    #detail .top .head { flex: 1; font-size: 20px; }
+    #detail .sub { margin-top: 4px; color: var(--muted); font-size: 13px; }
     #detail button { font: inherit; color: inherit; cursor: pointer; }
-    #detail .x { border: 0; background: none; font-size: 34px; line-height: 1; color: var(--muted); padding: 0 4px; }
+    #detail .x { border: 0; background: none; font-size: 24px; line-height: 1; color: var(--muted); padding: 0 2px; }
     #detail .x:hover { color: var(--text); }
-    #detail .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 18px; }
-    .ranges { display: inline-flex; border: 1px solid #45433f; border-radius: 10px; overflow: hidden; }
-    .ranges button { border: 0; background: none; padding: 7px 18px; font-size: 17px; font-weight: 600; color: var(--muted); }
+    #detail .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+    .ranges { display: inline-flex; border: 1px solid #45433f; border-radius: 8px; overflow: hidden; }
+    .ranges button { border: 0; background: none; padding: 4px 12px; font-size: 12px; font-weight: 600; color: var(--muted); }
     .ranges button + button { border-left: 1px solid #45433f; }
     #detail .ranges button.on { background: var(--text); color: #141414; }
     .cw {
-      padding: 7px 16px; border-radius: 10px; font-size: 17px; font-weight: 600; color: var(--text); text-decoration: none;
+      padding: 4px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; color: var(--text); text-decoration: none;
       border: 1px solid #45433f;
     }
     .cw:hover { border-color: var(--text); }
-    .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-top: 18px; transition: opacity .2s; }
+    .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; transition: opacity .2s; }
     .stale { opacity: .45; }
-    .card { padding: 14px 16px 10px; border-radius: 12px; background: #1c1c1b; border: 1px solid #2a2927; }
-    .card .row { align-items: flex-start; min-height: 44px; }
-    .card h4 { margin: 2px 0 0; font-size: 16px; font-weight: 600; color: var(--muted); }
+    .card { padding: 8px 12px 6px; border-radius: 10px; background: #1c1c1b; border: 1px solid #2a2927; }
+    .card .row { align-items: flex-start; }
+    .card h4 { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: var(--muted); }
     .card .row div { white-space: nowrap; }
-    .card .plot { margin-top: 6px; }
+    .card .now { font-size: 22px; font-weight: 600; line-height: 1.1; }
+    .card .plot { margin-top: 2px; }
     .note {
-      margin-top: 18px; padding: 16px 18px; border-radius: 12px; font-size: 18px;
+      margin-top: 12px; padding: 10px 14px; border-radius: 10px; font-size: 13px;
       background: color-mix(in srgb, var(--k) 13%, transparent); border: 1px solid color-mix(in srgb, var(--k) 50%, transparent);
     }
     .note.quiet { --k: #45433f; color: var(--muted); }
-    #detail .chip { border: 0; font-size: 17px; }
+    .empty { margin-top: 10px; color: var(--muted); font-size: 12px; }
+    .empty b { color: var(--text); font-weight: 600; }
+    #detail .chip { border: 0; font-size: 13px; }
     #detail .chip:hover { background: #33312e; }
-    #detail .chip .unit { margin-left: 2px; font-size: 15px; }
-    .two { display: grid; grid-template-columns: 500px 1fr; gap: 40px; align-items: start; }
-    #detail table { font-size: 17px; }
-    #detail th { font-size: 14px; color: var(--muted); }
+    #detail .chip .unit { margin-left: 2px; font-size: 11px; }
+    .two { display: grid; grid-template-columns: 388px 1fr; gap: 24px; align-items: start; }
+    #detail table { font-size: 13px; }
+    #detail th { font-size: 11px; color: var(--muted); }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/force-graph@1.52.0/dist/force-graph.min.js"
           integrity="sha384-isW4dF8tfo3t+I2iiIdnz1MFV+hW1Vn3YyY2PmAgPbRQaW7Biahepz8fTRR+nLxm"
@@ -454,7 +456,7 @@
     // ---------------------------------------------------------------------
 
     const SPARK = 60;             // samples in a card's sparkline: three minutes
-    const W = 500;                // a card's inner width
+    const W = 388;                // a card's inner width
     const SURFACE = '#161616';    // the card; rings in it keep a marker clear of what it sits on
     const OWN_TIME = '#4a4743';   // time a service spends answering, rather than on a hop
     const KIND_NAME = { service: 'mesh service', alb: 'ALB-fronted', nlb: 'NLB-fronted', load: 'load generator', edge: 'edge proxy' };
@@ -466,9 +468,9 @@
     let svgIds = 0;               // for the gradients and clips inside a card
 
     const ICON = {
-      ok: '<svg width="18" height="18" viewBox="0 0 14 14"><path d="M2.5 7.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-      warn: '<svg width="20" height="20" viewBox="0 0 15 15"><circle cx="7.5" cy="7.5" r="7" fill="currentColor"/><path class="bang" d="M7.5 3.8v4.4M7.5 11v.1" stroke-width="1.8" stroke-linecap="round"/></svg>',
-      clock: '<svg width="18" height="18" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 4v3.2l2.2 1.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+      ok: '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M2.5 7.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+      warn: '<svg width="15" height="15" viewBox="0 0 15 15"><circle cx="7.5" cy="7.5" r="7" fill="currentColor"/><path class="bang" d="M7.5 3.8v4.4M7.5 11v.1" stroke-width="1.8" stroke-linecap="round"/></svg>',
+      clock: '<svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 4v3.2l2.2 1.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
     };
 
     // Keeps the last SPARK values of a rate on the node or link it belongs to.
@@ -508,29 +510,29 @@
       const x = ms => pad + at(ms) * (W - 2 * pad);
       const id = `zones${++svgIds}`, a = x(p50), b = Math.max(a, x(p99));
       // The two tags stay clear of each other, however close the markers are.
-      const spread = Math.max(0, 40 - (b - a)) / 2;
+      const spread = Math.max(0, 30 - (b - a)) / 2;
       let ta = a - spread, tb = b + spread;
-      const shift = Math.max(0, pad + 14 - ta) - Math.max(0, tb - (W - pad - 14));
+      const shift = Math.max(0, pad + 10 - ta) - Math.max(0, tb - (W - pad - 10));
       ta += shift; tb += shift;
       const stops = [[0, C.fast], [at(25), C.fast], [at(25), C.slow], [at(100), C.slow], [at(100), C.slower], [1, C.slower]]
         .map(([offset, color]) => `<stop offset="${offset.toFixed(4)}" stop-color="${color}"/>`).join('');
       const ticks = [[1, '1 ms'], [10, '10'], [25, '25'], [100, '100'], [1000, '1 s']].map(([ms, text]) => `
-        <line x1="${x(ms)}" x2="${x(ms)}" y1="48" y2="53" stroke="#5c5954"/>
-        <text x="${x(ms)}" y="71" text-anchor="${ms === hi ? 'end' : 'middle'}">${text}</text>`).join('');
-      const marker = cx => `<circle cx="${cx}" cy="36" r="5" fill="${C.text}" stroke="${SURFACE}" stroke-width="2"/>`;
-      return `<svg width="${W}" height="76" font-size="12" fill="${C.muted}">
+        <line x1="${x(ms)}" x2="${x(ms)}" y1="37" y2="41" stroke="#5c5954"/>
+        <text x="${x(ms)}" y="54" text-anchor="${ms === hi ? 'end' : 'middle'}">${text}</text>`).join('');
+      const marker = cx => `<circle cx="${cx}" cy="28" r="4" fill="${C.text}" stroke="${SURFACE}" stroke-width="2"/>`;
+      return `<svg width="${W}" height="58" font-size="11" fill="${C.muted}">
         <defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${pad}" x2="${W - pad}">${stops}</linearGradient></defs>
-        <rect x="${pad}" y="32" width="${W - 2 * pad}" height="8" rx="4" fill="url(#${id})" opacity=".25"/>
-        <rect x="${a - 8}" y="28" width="${b - a + 16}" height="16" rx="8" fill="url(#${id})"/>
+        <rect x="${pad}" y="25" width="${W - 2 * pad}" height="6" rx="3" fill="url(#${id})" opacity=".25"/>
+        <rect x="${a - 6}" y="22" width="${b - a + 12}" height="12" rx="6" fill="url(#${id})"/>
         ${marker(a)}${marker(b)}
-        <text x="${ta}" y="17" text-anchor="middle" fill="${C.text}" font-size="13" font-weight="600">p50</text>
-        <text x="${tb}" y="17" text-anchor="middle" fill="${C.text}" font-size="13" font-weight="600">p99</text>
+        <text x="${ta}" y="13" text-anchor="middle" fill="${C.text}" font-weight="600">p50</text>
+        <text x="${tb}" y="13" text-anchor="middle" fill="${C.text}" font-weight="600">p99</text>
         ${ticks}</svg>`;
     }
 
     // One whole split into parts: widths in proportion, 2px apart, round
     // outer ends. A part at zero draws nothing; a sliver is kept visible.
-    function splitBar(parts, h = 14) {
+    function splitBar(parts, h = 10) {
       const shown = parts.filter(p => p.ms > 0);
       if (!shown.length) return '';
       const total = shown.reduce((sum, p) => sum + p.ms, 0), room = W - 2 * (shown.length - 1);
@@ -545,7 +547,7 @@
         x += w + 2;
         return rect;
       });
-      return `<svg width="${W}" height="${h}" style="margin-top:10px">
+      return `<svg width="${W}" height="${h}" style="margin-top:8px">
         <defs><clipPath id="${id}"><rect width="${W}" height="${h}" rx="${h / 2}"/></clipPath></defs>
         <g clip-path="url(#${id})">${rects.join('')}</g></svg>`;
     }
@@ -565,12 +567,12 @@
     // How many of an edge's calls were answered from the caller's own zone.
     function zoneRing(pct) {
       if (pct == null) return '<span></span>';
-      const r = 19, around = 2 * Math.PI * r;
+      const r = 14, around = 2 * Math.PI * r;
       const text = pct >= 99 && pct < 100 ? `${Math.min(99.9, pct).toFixed(1)}%` : `${Math.round(pct)}%`;
-      return `<div class="zone"><svg width="50" height="50">
-          <circle cx="25" cy="25" r="${r}" fill="none" stroke="#3a3835" stroke-width="8"/>
-          <circle cx="25" cy="25" r="${r}" fill="none" stroke="${C.text}" stroke-width="8"
-                  stroke-dasharray="${(around * pct / 100).toFixed(2)} ${around.toFixed(2)}" transform="rotate(-90 25 25)"/></svg>
+      return `<div class="zone"><svg width="38" height="38">
+          <circle cx="19" cy="19" r="${r}" fill="none" stroke="#3a3835" stroke-width="6"/>
+          <circle cx="19" cy="19" r="${r}" fill="none" stroke="${C.text}" stroke-width="6"
+                  stroke-dasharray="${(around * pct / 100).toFixed(2)} ${around.toFixed(2)}" transform="rotate(-90 19 19)"/></svg>
         <div><b class="mid">${text}</b><span class="unit">same zone</span></div></div>`;
     }
 
@@ -598,17 +600,17 @@
         ...(lb ? [{ name: lb, color: hopColor(to), box: true }] : []),
         { name: 'target', color: kindColor(to) },
       ];
-      const timedFrom = envoy && !edge ? 1 : 0, y = 34;
-      const xs = stops.map((_, i) => 22 + i * 156 / (stops.length - 1));
+      const timedFrom = envoy && !edge ? 1 : 0, y = 26;
+      const xs = stops.map((_, i) => 16 + i * 120 / (stops.length - 1));
       const lines = xs.slice(1).map((x, i) => `<line x1="${xs[i]}" x2="${x}" y1="${y}" y2="${y}" stroke-width="2" ${
         i < timedFrom ? 'stroke="#6a6660" stroke-dasharray="2 4"' : `stroke="${C.text}"`}/>`).join('');
       const marks = stops.map((s, i) => s.box
-        ? `<rect x="${xs[i] - 9}" y="${y - 9}" width="18" height="18" rx="4" fill="${s.color}" stroke="${SURFACE}" stroke-width="2"/>`
-        : `<circle cx="${xs[i]}" cy="${y}" r="8" fill="${s.color}" stroke="${SURFACE}" stroke-width="2"/>`).join('');
-      const names = stops.map((s, i) => `<text x="${xs[i]}" y="66" text-anchor="middle">${s.name}</text>`).join('');
-      const bracket = `<path d="M${xs[timedFrom]} 19V11H${xs.at(-1)}V19" fill="none" stroke="${C.text}" stroke-width="2.5" stroke-linejoin="round"/>`;
+        ? `<rect x="${xs[i] - 7}" y="${y - 7}" width="14" height="14" rx="3" fill="${s.color}" stroke="${SURFACE}" stroke-width="2"/>`
+        : `<circle cx="${xs[i]}" cy="${y}" r="6" fill="${s.color}" stroke="${SURFACE}" stroke-width="2"/>`).join('');
+      const names = stops.map((s, i) => `<text x="${xs[i]}" y="50" text-anchor="middle">${s.name}</text>`).join('');
+      const bracket = `<path d="M${xs[timedFrom]} 14V8H${xs.at(-1)}V14" fill="none" stroke="${C.text}" stroke-width="2" stroke-linejoin="round"/>`;
       return `<div class="timed" style="--k:${envoy ? C.service : hopColor(to)}">
-        <svg width="200" height="72" font-size="12" fill="${C.muted}">${bracket}${lines}${marks}${names}</svg>
+        <svg width="152" height="54" font-size="11" fill="${C.muted}">${bracket}${lines}${marks}${names}</svg>
         <div><b>${envoy ? 'Timed by Envoy' : 'Timed by the app'}</b>
           <span>${!envoy ? 'covers the whole call' : edge ? 'the edge proxy is the caller' : 'excludes app → Envoy hop'}</span></div></div>`;
     }
@@ -631,7 +633,7 @@
         ${timedBadge(l)}
         <div class="row" style="margin-top:16px">
           <div><b class="big">${fmtTps(l.tps)}</b><span class="unit">req/s</span></div>
-          ${spark(l.tpsSeen, 250, 56, C.text)}</div>
+          ${spark(l.tpsSeen, 190, 42, C.text)}</div>
         ${l.p50Ms == null ? '' : `<div class="label">Latency</div>${latencyNumbers(l)}${latencyBar(l.p50Ms, l.p99Ms)}`}
         ${step ? hopBlock(l, step) : ''}
         <div class="foot">${zoneRing(l.sameZonePct)}${errorBadge(l.errorRate)}</div>`;
@@ -651,7 +653,7 @@
       const max = Math.max(1, ...(n.inSeen ?? []), ...(n.outSeen ?? []));
       const side = (name, rate, seen) => `<div><div class="label">${name}</div>
           <div><b class="mid">${fmtTps(rate.tps)}</b><span class="unit">req/s</span></div>
-          <div style="margin-top:10px">${spark(seen, 240, 44, color, max)}</div></div>`;
+          <div style="margin-top:8px">${spark(seen, 186, 34, color, max)}</div></div>`;
       const callers = [...links.values()].filter(l => end(l.target) === n.id);
       const inbound = n.kind === 'edge'
         ? '<div><div class="label">In</div><div><b class="mid">–</b><span class="unit">from outside the mesh</span></div></div>'
@@ -670,9 +672,9 @@
       const chips = chainOf(test).slice(1).map(id => `<span class="chip" style="--k:${kindColor(id)}"><i></i>${esc(id)}</span>`);
       return `
         <div class="label">Sending<em>of ${fmtTps(test.tps)} asked</em></div>
-        <div class="row"><div><b class="big">${fmtTps(sent)}</b><span class="unit">req/s</span></div>${spark(n.outSeen, 250, 56, C.load)}</div>
-        <svg width="${W}" height="10" style="margin-top:12px"><rect width="${W}" height="10" rx="5" fill="${C.load}" fill-opacity=".22"/>
-          <rect width="${(W * share).toFixed(1)}" height="10" rx="5" fill="${C.load}"/></svg>
+        <div class="row"><div><b class="big">${fmtTps(sent)}</b><span class="unit">req/s</span></div>${spark(n.outSeen, 190, 42, C.load)}</div>
+        <svg width="${W}" height="8" style="margin-top:10px"><rect width="${W}" height="8" rx="4" fill="${C.load}" fill-opacity=".22"/>
+          <rect width="${(W * share).toFixed(1)}" height="8" rx="4" fill="${C.load}"/></svg>
         <div class="label">Target and path</div>
         <div class="chain">${chips.join('<span class="to">→</span>')}<span class="delay">${ICON.clock}${test.delayMs} ms</span></div>
         <div class="mono">${esc(test.path)}</div>
@@ -943,7 +945,7 @@
     // a round maximum (0-100 for a share, closed to open for a flag). A gap
     // is a minute with no data, which means no traffic.
     function chart(s, i, w, color) {
-      const h = 116, left = 48, top = 22, bottom = h - 26;
+      const h = 78, left = 38, top = 16, bottom = h - 18;
       const values = s.points.map(p => p[1]), n = values.length;
       const flag = s.unit === '0/1';
       const max = s.unit === '%' ? 100 : flag ? 1 : niceMax(Math.max(0, ...values.filter(v => v != null)));
@@ -962,21 +964,20 @@
       const dots = runs.filter(r => r.length === 1).map(([k]) => `<circle cx="${x(k)}" cy="${y(values[k])}" r="3" fill="${color}"/>`).join('');
       const tick = v => flag ? (v ? 'open' : 'closed') : v >= 1000 ? `${+(v / 1000).toFixed(1)}k` : `${+v.toFixed(2)}`;
       plots[i] = { s, w, n, left, top, bottom, x, y };
-      return `<svg class="chart" data-i="${i}" width="${w}" height="${h}" font-size="14" fill="${C.muted}">
+      return `<svg class="chart" data-i="${i}" width="${w}" height="${h}" font-size="11" fill="${C.muted}">
         <line x1="${left}" x2="${w}" y1="${top}" y2="${top}" stroke="#2c2c2a"/>
         <line x1="${left}" x2="${w}" y1="${bottom}" y2="${bottom}" stroke="#45433f"/>
-        <text x="${left - 8}" y="${top + 5}" text-anchor="end">${tick(max)}</text>
-        <text x="${left - 8}" y="${bottom + 5}" text-anchor="end">${tick(0)}</text>
-        <text x="${left}" y="${h - 4}">${n ? clock(s.points[0][0]) : ''}</text>
-        <text x="${w}" y="${h - 4}" text-anchor="end">${n ? clock(s.points.at(-1)[0]) : ''}</text>
-        ${runs.length ? '' : `<text x="${(left + w) / 2}" y="${(top + bottom) / 2 + 5}" text-anchor="middle">no traffic</text>`}
+        <text x="${left - 6}" y="${top + 4}" text-anchor="end">${tick(max)}</text>
+        <text x="${left - 6}" y="${bottom + 4}" text-anchor="end">${tick(0)}</text>
+        <text x="${left}" y="${h - 2}">${n ? clock(s.points[0][0]) : ''}</text>
+        <text x="${w}" y="${h - 2}" text-anchor="end">${n ? clock(s.points.at(-1)[0]) : ''}</text>
         <path d="${wash}" fill="${color}" fill-opacity=".08"/>
         <path d="${lines}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
         ${dots}
         <g class="cross" visibility="hidden">
-          <line y1="${top - 6}" y2="${bottom}" stroke="${C.text}" stroke-opacity=".5"/>
-          <circle r="5" fill="${color}" stroke="${SURFACE}" stroke-width="2"/>
-          <text y="${top - 10}" fill="${C.text}" font-size="15" font-weight="600"></text>
+          <line y1="${top - 4}" y2="${bottom}" stroke="${C.text}" stroke-opacity=".5"/>
+          <circle r="4" fill="${color}" stroke="${SURFACE}" stroke-width="2"/>
+          <text y="${top - 6}" fill="${C.text}" font-size="12" font-weight="600"></text>
         </g></svg>`;
     }
 
@@ -1031,12 +1032,16 @@
       } else if (detail.error != null) {
         body = `<div class="note" style="--k:${C.slower}"><b>Metrics unavailable.</b> ${esc(detail.error)}</div>`;
       } else {
+        // A series with no data in the whole range gets a name, not a chart.
+        const empty = detail.series.filter(s => s.points.every(p => p[1] == null));
         body = `<div class="charts">${detail.series.map((s, i) => {
-          const [num, unit] = valueParts(s.points.findLast(p => p[1] != null)?.[1], s.unit);
+          if (empty.includes(s)) return '';
+          const [num, unit] = valueParts(s.points.findLast(p => p[1] != null)[1], s.unit);
           return `<div class="card"><div class="row"><h4>${esc(s.label)}</h4>
-            <div><b class="mid">${esc(num)}</b><span class="unit">${esc(unit)}</span></div></div>
+            <div><b class="now">${esc(num)}</b><span class="unit">${esc(unit)}</span></div></div>
             <div class="plot" data-i="${i}"></div></div>`;
-        }).join('')}</div>`;
+        }).join('')}</div>${empty.length ? `<div class="empty"><b>No data in this range</b>, which means no traffic:
+          ${empty.map(s => esc(s.label)).join(' · ')}</div>` : ''}`;
       }
 
       // The services on either side, live, each a way into that edge.
