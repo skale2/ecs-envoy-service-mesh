@@ -207,7 +207,8 @@
     const fmtMs = ms => ms == null ? '–' : ms < 1 ? '<1 ms' : `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
     const fmtTps = tps => tps >= 1000 ? `${(tps / 1000).toFixed(1)}k` : tps >= 10 ? `${Math.round(tps)}` : tps.toFixed(1);
     const fmtPct = rate => `${(100 * rate).toFixed(rate < 0.1 ? 1 : 0)}%`;
-    const fmtStep = ms => ms < 1 ? `${ms.toFixed(1)} ms` : fmtMs(ms);
+    // Envoy's histograms are in whole milliseconds, so a fast hop can read 0.
+    const fmtStep = ms => ms <= 0 ? '<1 ms' : ms < 1 ? `${ms.toFixed(1)} ms` : fmtMs(ms);
     const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
     const end = x => x.id ?? x;   // the graph library swaps a link's ids for node objects
 
@@ -285,6 +286,7 @@
     const feed = [];
     let previous = null;
     let shape = '';               // which services exist and which edges carry traffic
+    const shapeOf = () => JSON.stringify([[...nodes.keys()].sort(), [...links.keys()].sort()]);
     let refit = false;            // fit once the first layout has come to rest
     let fitted = false;           // after that, the view is the user's
     let loose = null;             // the group being dragged, free until it settles
@@ -293,6 +295,10 @@
     let query = '';               // the search, lower case; empty shows everything
     let kept = null;              // the ids the search shows, or null for all of them
     const hits = new Set();       // the ids whose names match it
+    let keptGroups = new Map();   // root id -> the kept ids in that group
+    let keptLaid = '';            // the kept ids the layout was last made for
+    let before = null;            // the full graph's positions and view, while searching
+    let searchTimer = 0;
 
     const radius = n => 4 + 3 * Math.log10(1 + (n.shownTraffic ?? 0));
     const loadTarget = id => id.slice(0, -'-load'.length);
@@ -573,15 +579,17 @@
       const color = hopColor(end(l.target));
       return `
         <div class="label">This hop<em>of the ${fmtMs(l.p50Ms)} p50</em></div>
-        <div><b class="mid">~${fmtStep(step.ms)}</b><span class="unit">${esc(hopVia(l))}</span></div>
+        <div><b class="mid">${step.ms > 0 ? '~' : ''}${fmtStep(step.ms)}</b><span class="unit">${esc(hopVia(l))}</span></div>
         ${splitBar([{ ms: step.ms, color }, { ms: step.down.ms, color: OWN_TIME }])}
         <div class="keys"><span><i class="key" style="--k:${color}"></i>this hop</span>
           <span><i class="key" style="--k:${OWN_TIME}"></i>${esc(step.down.via)} · ${fmtMs(step.down.ms)}</span></div>`;
     }
 
     // How many of an edge's calls were answered from the caller's own zone.
-    function zoneRing(pct) {
-      if (pct == null) return '<span></span>';
+    // A caller with no zone counts says so, rather than reading as 0%.
+    function zoneRing(pct, measuredBy) {
+      if (pct == null) return `<div class="zone"><b class="mid">n/a</b><span class="unit">same zone ·
+        ${measuredBy === 'app' ? "this caller's app reports no zones" : 'this caller does no zone routing'}</span></div>`;
       const r = 14, around = 2 * Math.PI * r;
       const text = pct >= 99 && pct < 100 ? `${Math.min(99.9, pct).toFixed(1)}%` : `${Math.round(pct)}%`;
       return `<div class="zone"><svg width="38" height="38">
@@ -651,7 +659,7 @@
           ${spark(l.tpsSeen, 190, 42, C.text)}</div>
         ${l.p50Ms == null ? '' : `<div class="label">Latency</div>${latencyNumbers(l)}${latencyBar(l.p50Ms, l.p99Ms)}`}
         ${step ? hopBlock(l, step) : ''}
-        <div class="foot">${zoneRing(l.sameZonePct)}${errorBadge(l.errorRate)}</div>`;
+        <div class="foot">${zoneRing(l.sameZonePct, l.measuredBy)}${errorBadge(l.errorRate)}</div>`;
     }
 
     function nodeCard(n) {
@@ -807,7 +815,12 @@
         if (loose != null) pinGroup(loose);
         loose = null;
         for (const n of nodes.values()) { n.fx = n.x; n.fy = n.y; }
-        if (refit) { refit = false; graph.zoomToFit(600, 220); }
+        if (refit) {
+          refit = false;
+          graph.zoomToFit(600, 220);
+          // A search's few groups would otherwise fill the screen at triple size.
+          if (kept) setTimeout(() => { if (graph.zoom() > 1.6) graph.zoom(1.6, 300); }, 650);
+        }
       })
       .maxZoom(3);
 
@@ -896,6 +909,7 @@
     function valueParts(v, unit) {
       if (v == null) return ['–', ''];
       if (unit === '0/1') return [v >= 0.5 ? 'open' : 'closed', ''];
+      if (unit === 'ms' && v === 0) return ['<1', 'ms'];
       if (unit === '%') return [`${v >= 99 && v < 100 ? Math.min(99.9, v).toFixed(1) : v < 10 ? v.toFixed(1) : Math.round(v)}`, '%'];
       const a = Math.abs(v);
       const num = a >= 1000 ? `${(v / 1000).toFixed(a >= 100_000 ? 0 : 1)}k` : a >= 10 || Number.isInteger(v) ? `${Math.round(v)}` : v.toFixed(a < 1 ? 2 : 1);
@@ -940,7 +954,7 @@
 
     // One series over the range: a 2px line over a faint wash, from zero to
     // a round maximum (0-100 for a share, closed to open for a flag). A gap
-    // is a minute with no data, which means no traffic.
+    // is a minute with no data.
     function chart(s, i, w, color) {
       const h = 78, left = 38, top = 16, bottom = h - 18;
       const values = s.points.map(p => p[1]), n = values.length;
@@ -1072,7 +1086,7 @@
           return `<div class="card"><div class="row"><h4>${esc(s.label)}</h4>
             <div><b class="now">${esc(num)}</b><span class="unit">${esc(unit)}</span></div></div>
             <div class="plot" data-i="${i}"></div>${sourceOf(s.id, name, target, detail.periodSeconds)}</div>`;
-        }).join('')}</div>${empty.length ? `<div class="empty"><b>No data in this range</b>, which means no traffic:
+        }).join('')}</div>${empty.length ? `<div class="empty"><b>No data in this range:</b>
           ${empty.map(s => esc(s.label)).join(' · ')}</div>` : ''}`;
       }
 
@@ -1137,7 +1151,9 @@
       hits.clear();
       if (!query) {
         kept = null;
+        keptGroups = new Map();
         $('count').textContent = '';
+        restoreLayout();
         return;
       }
       const live = [...nodes.values()].filter(n => !n.leftAt);
@@ -1150,8 +1166,67 @@
       }
       const groups = new Set([...hits].map(root));
       kept = new Set(live.map(n => n.id).filter(id => groups.has(root(id))));
+      keptGroups = new Map();
+      for (const id of kept) (keptGroups.get(root(id)) ?? keptGroups.set(root(id), []).get(root(id))).push(id);
       $('count').textContent = hits.size
         ? `${hits.size} match${hits.size === 1 ? '' : 'es'} in ${plural(groups.size, 'group')}` : 'no matches';
+    }
+
+    const keptData = () => ({ nodes: [...nodes.values()].filter(n => kept.has(n.id)),
+                              links: [...links.values()].filter(l => kept.has(end(l.source))) });
+
+    // Lays the kept groups out afresh, each round its own home, the biggest
+    // at the middle of a sunflower spiral as arrange() does for the whole
+    // graph, and fits them to the view once they settle.
+    function layoutKept() {
+      keptLaid = [...kept].sort().join(' ');
+      before ??= {
+        view: { k: graph.zoom(), ...graph.centerAt() },
+        at: new Map([...nodes.values()].map(n => [n.id,
+          { x: n.x, y: n.y, fx: n.fx, fy: n.fy, homeX: n.homeX, homeY: n.homeY, group: n.group }])),
+      };
+      const GOLDEN = Math.PI * (3 - Math.sqrt(5)), jitter = () => (Math.random() - 0.5) * 60;
+      let area = 0;
+      [...keptGroups].sort(([, a], [, b]) => b.length - a.length).forEach(([root, ids], k) => {
+        const r = Math.sqrt(area / Math.PI) * 1.25;
+        const home = { x: 1.5 * r * Math.cos(k * GOLDEN), y: 0.85 * r * Math.sin(k * GOLDEN) };
+        area += Math.PI * (ids.length > 1 ? 100 * Math.sqrt(ids.length) : 45) ** 2;
+        for (const id of ids) Object.assign(nodes.get(id), { group: root, homeX: home.x, homeY: home.y,
+          fx: undefined, fy: undefined, x: home.x + jitter(), y: home.y + jitter(), vx: 0, vy: 0 });
+      });
+      refit = true;
+      graph.warmupTicks(150).cooldownTicks(60);
+      graph.graphData(keptData());
+    }
+
+    // While searching, only the kept groups are in the layout. They are laid
+    // out again only when the set changes, so a poll doesn't move them.
+    function followSearch() {
+      if (!kept) return;
+      if ([...kept].sort().join(' ') !== keptLaid) return layoutKept();
+      if (loose == null) {
+        graph.warmupTicks(0).cooldownTicks(0);
+        graph.graphData(keptData());
+      }
+    }
+
+    // Puts every node back where it was before the search, and the view; a
+    // service that arrived meanwhile is placed next to one it talks to.
+    function restoreLayout() {
+      clearTimeout(searchTimer);
+      keptLaid = '';
+      if (!before) return;
+      for (const n of nodes.values()) {
+        const at = before.at.get(n.id);
+        Object.assign(n, at ?? { x: undefined, y: undefined, fx: undefined, fy: undefined }, { vx: 0, vy: 0 });
+      }
+      arrange();
+      shape = shapeOf();
+      graph.warmupTicks(150).cooldownTicks(60);
+      graph.graphData({ nodes: [...nodes.values()], links: [...links.values()] });
+      graph.centerAt(before.view.x, before.view.y, 400);
+      graph.zoom(before.view.k, 400);
+      before = null;
     }
 
     function openSearch() {
@@ -1170,6 +1245,11 @@
     $('q').addEventListener('input', e => {
       query = e.target.value.trim().toLowerCase();
       applySearch();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(followSearch, 150);
+    });
+    $('q').addEventListener('keydown', e => {
+      if (e.key === 'Enter') { clearTimeout(searchTimer); followSearch(); }
     });
     $('qx').addEventListener('click', closeSearch);
     addEventListener('keydown', e => {
@@ -1246,25 +1326,31 @@
       for (const n of nodes.values()) { remember(n, 'inSeen', n.inbound.tps); remember(n, 'outSeen', n.outbound.tps); }
       if (query) applySearch();     // a service that joins a shown group shows too
 
-      // When the shape changes, lay it out fully before drawing and reframe
-      // it. When only the rates change, leave the layout and the view alone.
-      const newShape = JSON.stringify([[...nodes.keys()].sort(), [...links.keys()].sort()]);
-      const reshaped = newShape !== shape;
-      shape = newShape;
-      if (reshaped) arrange();
-      // New data restarts the layout at full energy, so a poll that only
-      // changes rates gets no ticks at all: otherwise every poll nudges the
-      // graph a little further apart. A group being dragged or still settling
-      // is left to finish instead: its nodes and links are the same objects,
-      // so their rates are already current, and the particles catch up on the
-      // next poll.
-      if (reshaped || loose == null) {
-        graph.warmupTicks(reshaped ? 150 : 0);
-        if (loose == null) graph.cooldownTicks(reshaped ? 60 : 0);
-        graph.graphData({ nodes: [...nodes.values()], links: [...links.values()] });
+      // While a search filters the graph, it owns the layout (followSearch);
+      // the whole graph's shape is checked again once it is cleared.
+      if (kept) {
+        followSearch();
+      } else {
+        // When the shape changes, lay it out fully before drawing and reframe
+        // it. When only the rates change, leave the layout and the view alone.
+        const newShape = shapeOf();
+        const reshaped = newShape !== shape;
+        shape = newShape;
+        if (reshaped) arrange();
+        // New data restarts the layout at full energy, so a poll that only
+        // changes rates gets no ticks at all: otherwise every poll nudges the
+        // graph a little further apart. A group being dragged or still settling
+        // is left to finish instead: its nodes and links are the same objects,
+        // so their rates are already current, and the particles catch up on the
+        // next poll.
+        if (reshaped || loose == null) {
+          graph.warmupTicks(reshaped ? 150 : 0);
+          if (loose == null) graph.cooldownTicks(reshaped ? 60 : 0);
+          graph.graphData({ nodes: [...nodes.values()], links: [...links.values()] });
+        }
+        // Generous padding, so labels and the corner panels clear each other.
+        if (reshaped && !fitted) { fitted = refit = true; setTimeout(() => graph.zoomToFit(600, 220), 50); }
       }
-      // Generous padding, so labels and the corner panels clear each other.
-      if (reshaped && !fitted) { fitted = refit = true; setTimeout(() => graph.zoomToFit(600, 220), 50); }
 
       renderFeed();
       if (selected && Date.now() - detailAt > 60_000) loadDetail();
