@@ -138,6 +138,15 @@
       "Type": "String",
       "Default": "/",
       "AllowedPattern": "/[A-Za-z0-9/._-]*"
+    },
+    "ViaEdge": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "true: the generator has no Envoy sidecar, so <Target>.demo.mesh resolves to the edge proxy's NLB and every request enters the mesh through the edge proxy"
     }
   },
   "Conditions": {
@@ -147,6 +156,14 @@
           "Ref": "ContainerCpu"
         },
         "256"
+      ]
+    },
+    "ViaEdge": {
+      "Fn::Equals": [
+        {
+          "Ref": "ViaEdge"
+        },
+        "true"
       ]
     }
   },
@@ -189,12 +206,20 @@
                 }
               ]
             },
-            "DependsOn": [
-              {
-                "Condition": "HEALTHY",
-                "ContainerName": "envoy"
-              }
-            ],
+            "DependsOn": {
+              "Fn::If": [
+                "ViaEdge",
+                {
+                  "Ref": "AWS::NoValue"
+                },
+                [
+                  {
+                    "Condition": "HEALTHY",
+                    "ContainerName": "envoy"
+                  }
+                ]
+              ]
+            },
             "Environment": [
               {
                 "Name": "APP_PORT",
@@ -229,7 +254,13 @@
               {
                 "Name": "TARGET_PORT",
                 "Value": {
-                  "Ref": "TargetPort"
+                  "Fn::If": [
+                    "ViaEdge",
+                    "8080",
+                    {
+                      "Ref": "TargetPort"
+                    }
+                  ]
                 }
               },
               {
@@ -309,92 +340,100 @@
             ]
           },
           {
-            "Cpu": {
-              "Fn::If": [
-                "DefaultContainerCpu",
-                256,
-                {
-                  "Ref": "ContainerCpu"
-                }
-              ]
-            },
-            "Environment": [
+            "Fn::If": [
+              "ViaEdge",
               {
-                "Name": "S3_BUCKET",
-                "Value": {
-                  "Ref": "MeshxdsBucket"
-                }
+                "Ref": "AWS::NoValue"
               },
               {
-                "Name": "SERVICE_NAME",
-                "Value": {
-                  "Fn::Join": [
-                    "",
-                    [
-                      {
-                        "Ref": "Target"
-                      },
-                      "-load"
-                    ]
+                "Cpu": {
+                  "Fn::If": [
+                    "DefaultContainerCpu",
+                    256,
+                    {
+                      "Ref": "ContainerCpu"
+                    }
                   ]
-                }
-              },
-              {
-                "Name": "SIDECAR",
-                "Value": "1"
-              },
-              {
-                "Name": "AWS_REGION",
-                "Value": {
-                  "Ref": "AWS::Region"
-                }
-              }
-            ],
-            "Essential": true,
-            "HealthCheck": {
-              "Command": [
-                "CMD-SHELL",
-                "curl -fsS http://localhost:9901/ready | grep -q LIVE || exit 1"
-              ],
-              "Interval": 5,
-              "Retries": 6,
-              "StartPeriod": 120,
-              "Timeout": 3
-            },
-            "Image": {
-              "Ref": "MeshenvoyImageUri"
-            },
-            "LinuxParameters": {
-              "Capabilities": {
-                "Add": [
-                  "NET_ADMIN",
-                  "NET_RAW"
-                ]
-              },
-              "InitProcessEnabled": true
-            },
-            "LogConfiguration": {
-              "LogDriver": "awslogs",
-              "Options": {
-                "awslogs-group": {
-                  "Ref": "ServiceLogs205D48C6"
                 },
-                "awslogs-stream-prefix": "envoy",
-                "awslogs-region": {
-                  "Ref": "AWS::Region"
-                }
-              }
-            },
-            "Memory": 256,
-            "Name": "envoy",
-            "PortMappings": [
-              {
-                "ContainerPort": 15000,
-                "Protocol": "tcp"
-              },
-              {
-                "ContainerPort": 9901,
-                "Protocol": "tcp"
+                "Environment": [
+                  {
+                    "Name": "S3_BUCKET",
+                    "Value": {
+                      "Ref": "MeshxdsBucket"
+                    }
+                  },
+                  {
+                    "Name": "SERVICE_NAME",
+                    "Value": {
+                      "Fn::Join": [
+                        "",
+                        [
+                          {
+                            "Ref": "Target"
+                          },
+                          "-load"
+                        ]
+                      ]
+                    }
+                  },
+                  {
+                    "Name": "SIDECAR",
+                    "Value": "1"
+                  },
+                  {
+                    "Name": "AWS_REGION",
+                    "Value": {
+                      "Ref": "AWS::Region"
+                    }
+                  }
+                ],
+                "Essential": true,
+                "HealthCheck": {
+                  "Command": [
+                    "CMD-SHELL",
+                    "curl -fsS http://localhost:9901/ready | grep -q LIVE || exit 1"
+                  ],
+                  "Interval": 5,
+                  "Retries": 6,
+                  "StartPeriod": 120,
+                  "Timeout": 3
+                },
+                "Image": {
+                  "Ref": "MeshenvoyImageUri"
+                },
+                "LinuxParameters": {
+                  "Capabilities": {
+                    "Add": [
+                      "NET_ADMIN",
+                      "NET_RAW"
+                    ]
+                  },
+                  "InitProcessEnabled": true
+                },
+                "LogConfiguration": {
+                  "LogDriver": "awslogs",
+                  "Options": {
+                    "awslogs-group": {
+                      "Ref": "ServiceLogs205D48C6"
+                    },
+                    "awslogs-stream-prefix": "envoy",
+                    "awslogs-region": {
+                      "Ref": "AWS::Region"
+                    }
+                  }
+                },
+                "Memory": 256,
+                "Name": "envoy",
+                "PortMappings": [
+                  {
+                    "ContainerPort": 15000,
+                    "Protocol": "tcp"
+                  },
+                  {
+                    "ContainerPort": 9901,
+                    "Protocol": "tcp"
+                  }
+                ]
               }
             ]
           },

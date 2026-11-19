@@ -11,8 +11,14 @@ WITH_SIDECAR = ("service-template.json", "load-template.json")
 
 
 def task_definition(template):
+    """The template and its task definition, as it renders with ViaEdge false
+    (the load template's one container that a condition can drop)."""
     t = json.load(open(os.path.join(HERE, "..", "service-api", template)))
-    return t, next(r for r in t["Resources"].values() if r["Type"] == "AWS::ECS::TaskDefinition")
+    td = next(r for r in t["Resources"].values() if r["Type"] == "AWS::ECS::TaskDefinition")
+    td["Properties"]["ContainerDefinitions"] = [
+        c["Fn::If"][2] if "Fn::If" in c and c["Fn::If"][0] == "ViaEdge" else c
+        for c in td["Properties"]["ContainerDefinitions"]]
+    return t, td
 
 
 def resolve(value, default):
@@ -62,3 +68,15 @@ def test_the_api_s_cpu_limits_are_the_templates():
     import handler
     p = json.load(open(os.path.join(HERE, "..", "service-api", "load-template.json")))["Parameters"]["ContainerCpu"]
     assert (handler.CONTAINER_CPU, handler.CONTAINER_CPU_MAX) == (p["Default"], p["MaxValue"])
+
+
+def test_via_edge_drops_only_the_load_generator_s_envoy():
+    t = json.load(open(os.path.join(HERE, "..", "service-api", "load-template.json")))
+    assert t["Parameters"]["ViaEdge"]["Default"] == "false"
+    assert t["Conditions"]["ViaEdge"] == {"Fn::Equals": [{"Ref": "ViaEdge"}, "true"]}
+    cds = next(r for r in t["Resources"].values() if r["Type"] == "AWS::ECS::TaskDefinition")["Properties"]["ContainerDefinitions"]
+    dropped = [c for c in cds if "Fn::If" in c]
+    assert len(dropped) == 1 and dropped[0]["Fn::If"][0] == "ViaEdge" and dropped[0]["Fn::If"][1] == {"Ref": "AWS::NoValue"}
+    assert dropped[0]["Fn::If"][2]["Name"] == "envoy"
+    app = next(c for c in cds if c.get("Name") == "app")
+    assert app["DependsOn"]["Fn::If"][:2] == ["ViaEdge", {"Ref": "AWS::NoValue"}]
