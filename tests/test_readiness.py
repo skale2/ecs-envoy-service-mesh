@@ -77,3 +77,19 @@ def test_a_starting_balanced_service_waits_for_its_stack(monkeypatch):
     services = {"lb": service("CREATING", proxy="nlb")}
     assert generate(monkeypatch, services, {"lb": TASK}) == ([], [])
 
+
+def test_get_services_reuses_task_counts_for_a_few_seconds(monkeypatch):
+    calls = []
+    rows = [row("READY")]
+    monkeypatch.setattr(handler.ddb, "get_paginator", lambda op: type("P", (), {"paginate": lambda self, **kw: [{"Items": rows}]})())
+    monkeypatch.setattr(handler, "_task_counts", lambda names: calls.append(list(names)) or {n: {"desired": 1, "running": 1} for n in names})
+    monkeypatch.setattr(handler, "_list_counts", {"at": 0.0, "counts": {}})
+    clock = [1000.0]
+    monkeypatch.setattr(handler.time, "time", lambda: clock[0])
+    handler.list_services(); handler.list_services()
+    assert len(calls) == 1
+    rows.append({"name": {"S": "mx-b"}, "status": {"S": "CREATING"}, "proxy": {"S": "envoy"}, "port": {"N": "8080"}})
+    handler.list_services()  # a new service is counted at once
+    clock[0] += handler.LIST_COUNTS_SECONDS + 1
+    handler.list_services()
+    assert len(calls) == 3

@@ -296,10 +296,20 @@ def get_service(name):
     return _resp(200, _service(item, _task_counts([name])))
 
 
+# GET /services's task counts, kept this long: they are seven DescribeServices
+# calls side by side, ~0.5 s, the whole of the request, and a room asks often.
+LIST_COUNTS_SECONDS = 3
+_list_counts = {"at": 0.0, "counts": {}}
+
+
 def list_services():
     items = [item for page in ddb.get_paginator("scan").paginate(TableName=REGISTRY_TABLE)
              for item in page["Items"]]
-    counts = _task_counts([item["name"]["S"] for item in items])
+    names = [item["name"]["S"] for item in items]
+    cached = _list_counts
+    if time.time() - cached["at"] > LIST_COUNTS_SECONDS or not set(names) <= set(cached["counts"]):
+        cached.update(at=time.time(), counts=_task_counts(names))
+    counts = cached["counts"]
     services = sorted((_service(item, counts) for item in items), key=lambda s: s["name"])
     return _resp(200, {"count": len(services), "services": services})
 
