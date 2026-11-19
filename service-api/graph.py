@@ -34,6 +34,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
+from botocore.config import Config
 
 import metrics
 import replicas
@@ -59,7 +60,9 @@ _COUNTER = {
     "lb_zone_routing_cross_zone": "offZone",
 }
 
-sd = boto3.client("servicediscovery")
+# Cloud Map throttles ListInstances, and every caller of /graph and of
+# /replicas shares its budget, so throttled calls back off and retry.
+sd = boto3.client("servicediscovery", config=Config(retries={"mode": "adaptive", "max_attempts": 8}))
 ddb = boto3.client("dynamodb")
 pool = ThreadPoolExecutor(max_workers=64)
 
@@ -76,8 +79,28 @@ def _paginate(operation, key, **kwargs):
         yield from page[key]
 
 
+# The task list, and the last /graph's counters, are kept for a few seconds
+# per warm container: the dashboard polls /graph every 3 s and /replicas
+# needs the same list, so Cloud Map is listed once for both.
+TASKS_TTL = 5
+_tasks_at, _tasks_seen = 0.0, None
+_counters_at, _counters_seen = 0.0, None
+
+
 def _tasks():
     """(service, task IP) for every task in the mesh, load generators included."""
+    global _tasks_at, _tasks_seen
+    if _tasks_seen is None or time.monotonic() - _tasks_at > TASKS_TTL:
+        _tasks_seen, _tasks_at = _list_tasks(), time.monotonic()
+    return _tasks_seen
+
+
+def recent_counters():
+    """The last /graph answer's counters, if it is under TASKS_TTL old."""
+    return _counters_seen if time.monotonic() - _counters_at <= TASKS_TTL else None
+
+
+def _list_tasks():
     services = list(_paginate("list_services", "Services",
                               Filters=[{"Name": "NAMESPACE_ID", "Values": [NAMESPACE_ID]}]))
     instances = pool.map(lambda s: list(_paginate("list_instances", "Instances", ServiceId=s["Id"])),
@@ -184,6 +207,8 @@ def handler(event, context):
         # node is a service that was just deleted.
         if target in tasks_per_service
     ]
+    global _counters_at, _counters_seen
+    _counters_seen, _counters_at = counters, time.monotonic()
 
     return {
         "statusCode": 200,

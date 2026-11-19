@@ -78,7 +78,16 @@ def _graph():
 def _viewer_ips(name):
     graph = _graph()
     tasks = graph._tasks()
-    return viewers(tasks, graph.pool.map(lambda task: graph._stats(task[1]), tasks), name)
+    counters = graph.recent_counters()
+    if counters is None:
+        stats = list(graph.pool.map(lambda task: graph._stats(task[1]), tasks))
+    else:
+        # The last /graph read the same stats seconds ago; use those.
+        by_ip = {}
+        for c in counters:
+            by_ip.setdefault(c["task"], {})[c["target"]] = {"requests": c["requests"]}
+        stats = [by_ip.get(ip, {}) for _, ip in tasks]
+    return viewers(tasks, stats, name)
 
 
 def _clusters(ip):

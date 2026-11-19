@@ -101,3 +101,40 @@ def test_no_answer_from_any_envoy_is_a_503(monkeypatch):
 
 def test_a_load_balanced_service_is_a_409(monkeypatch):
     assert _call(monkeypatch, {"name": {"S": "envoy-b"}, "proxy": {"S": "nlb"}}, [CLUSTERS])[0] == 409
+
+
+def _graph(monkeypatch):
+    graph = replicas._graph()
+    monkeypatch.setattr(graph, "_tasks_seen", None)
+    monkeypatch.setattr(graph, "_counters_seen", None)
+    monkeypatch.setattr(graph, "_counters_at", 0.0)
+    return graph
+
+
+def test_cloud_map_throttling_backs_off_and_retries():
+    retries = replicas._graph().sd.meta.config.retries
+    # botocore counts the first try too: max_attempts 8 is 9 in all.
+    assert retries["mode"] == "adaptive" and retries["total_max_attempts"] == 9
+
+
+def test_two_calls_within_a_few_seconds_list_cloud_map_once(monkeypatch):
+    graph, calls, now = _graph(monkeypatch), [], [1000.0]
+    monkeypatch.setattr(graph.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(graph, "_list_tasks", lambda: calls.append(1) or [("envoy-b", "10.0.0.9")])
+    assert graph._tasks() == graph._tasks() == [("envoy-b", "10.0.0.9")]
+    assert len(calls) == 1
+    now[0] += graph.TASKS_TTL + 1
+    graph._tasks()
+    assert len(calls) == 2
+
+
+def test_the_last_graph_s_counters_stand_in_for_reading_every_task(monkeypatch):
+    graph = _graph(monkeypatch)
+    tasks = [("edge-proxy", "10.0.0.1"), ("envoy-b-load", "10.0.0.2"), ("envoy-a", "10.0.0.3")]
+    monkeypatch.setattr(graph, "_tasks", lambda: tasks)
+    monkeypatch.setattr(graph, "_stats", lambda ip: (_ for _ in ()).throw(AssertionError("read " + ip)))
+    monkeypatch.setattr(graph, "_counters_seen", [
+        {"source": "envoy-b-load", "task": "10.0.0.2", "target": "envoy-b", "requests": 4980},
+        {"source": "envoy-a", "task": "10.0.0.3", "target": "envoy-c", "requests": 12}])
+    monkeypatch.setattr(graph, "_counters_at", graph.time.monotonic())
+    assert replicas._viewer_ips("envoy-b") == ["10.0.0.1", "10.0.0.2"]
