@@ -108,6 +108,9 @@ export class MeshServiceApi extends Construct {
       'ec2:DescribeSubnets', 'ec2:DescribeVpcs', 'ec2:DescribeSecurityGroups', 'ec2:DescribeInternetGateways',
       'ec2:DescribeAccountAttributes', 'ec2:DescribeNetworkInterfaces', 'ec2:DescribeAddresses',
     ], ['*']);
+    // ...and the service's CloudWatch dashboard, mesh-<service>.
+    allow(['cloudwatch:PutDashboard', 'cloudwatch:GetDashboard', 'cloudwatch:DeleteDashboards'],
+      [`arn:${stack.partition}:cloudwatch::${stack.account}:dashboard/mesh-*`]);
     allow(['route53:GetHostedZone', 'route53:ChangeResourceRecordSets', 'route53:ListResourceRecordSets'],
       [`arn:${stack.partition}:route53:::hostedzone/${props.mesh.hostedZoneId}`]);
     allow(['route53:GetChange'], [`arn:${stack.partition}:route53:::change/*`]);
