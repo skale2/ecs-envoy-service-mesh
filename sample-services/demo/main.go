@@ -5,7 +5,8 @@
 //	GET  /               answers as this service
 //	GET  /call/b/c/...   forwards along a chain: calls b with /call/c/...,
 //	                     and the last service in the chain answers /
-//	GET  /stats          this task's calls to each service it has called
+//	GET  /stats          this task's calls to each service it has called,
+//	                     with SELF_MEASURE=1 only (stats.go)
 //
 // Any request takes ?delay=<ms> and ?size=<bytes>. They are passed along the
 // chain unchanged and applied by whichever service answers, so a load test
@@ -17,7 +18,8 @@
 // sidecar, and Envoy routes it to one of b's tasks and counts the call. Run
 // without a sidecar, behind a load balancer, the same call goes to that
 // balancer instead, and nothing counts it for the service. stats.go is the
-// counting such a service has to do for itself.
+// counting such a service has to do for itself. It runs only with
+// SELF_MEASURE=1, which only the load-balanced services set.
 //
 // Every answer carries the answering task's zone in X-Zone, so a caller can
 // tell whether the call stayed in its own zone.

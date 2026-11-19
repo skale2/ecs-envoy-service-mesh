@@ -71,6 +71,9 @@ export class MeshService extends Construct {
         condition: ecs.ContainerDependencyCondition.HEALTHY,
       });
       addMetricsAgent(taskDef, logging);
+    } else {
+      // No Envoy counts this app's calls, so the sample app counts them itself.
+      app.addEnvironment('SELF_MEASURE', '1');
     }
 
     // ECS registers each task's IP here as it starts, and the transformer reads them.

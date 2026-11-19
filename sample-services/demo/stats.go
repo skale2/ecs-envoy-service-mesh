@@ -2,6 +2,10 @@
 // each service it calls, the requests, the errors, recent latencies, and how
 // many answers came back from its own zone. GET /stats serves them.
 //
+// It runs only with SELF_MEASURE=1, which the ALB- and NLB-fronted service
+// definitions set. In the mesh, Envoy counts every call, so a mesh service
+// counts nothing and its /stats is a 404.
+//
 // The zone count compares each answer's X-Zone header with this task's zone,
 // so it records where the answer came from. For a mesh service the dashboard
 // reads Envoy's zone-routing counters instead, which record where Envoy chose
@@ -13,6 +17,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -28,10 +33,15 @@ type calls struct {
 	n                 int
 }
 
+var selfMeasure = os.Getenv("SELF_MEASURE") == "1"
+
 var outbound sync.Map // target name -> *calls
 
 // servedBy is the answering task's zone, empty when it didn't report one.
 func record(target string, took time.Duration, failed bool, servedBy string) {
+	if !selfMeasure {
+		return
+	}
 	c, _ := outbound.LoadOrStore(target, &calls{})
 	stats := c.(*calls)
 	stats.mu.Lock()
@@ -54,6 +64,11 @@ func record(target string, took time.Duration, failed bool, servedBy string) {
 // The same shape the dashboard reads from Envoy: per target, the totals and
 // recent p50 and p99.
 func serveStats(w http.ResponseWriter, r *http.Request) {
+	if !selfMeasure {
+		reply(w, http.StatusNotFound, body{Service: service,
+			Error: "this service does not count its own calls; SELF_MEASURE=1 turns it on where no sidecar counts them"})
+		return
+	}
 	out := map[string]any{}
 	outbound.Range(func(target, c any) bool {
 		stats := c.(*calls)

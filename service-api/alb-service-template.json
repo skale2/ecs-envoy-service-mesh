@@ -156,6 +156,10 @@
                 "Value": {
                   "Ref": "AWS::Region"
                 }
+              },
+              {
+                "Name": "SELF_MEASURE",
+                "Value": "1"
               }
             ],
             "Essential": true,
