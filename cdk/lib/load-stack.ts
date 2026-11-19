@@ -1,4 +1,5 @@
 import * as cdk from 'aws-cdk-lib';
+import * as ecs from 'aws-cdk-lib/aws-ecs';
 import { Construct } from 'constructs';
 import { MeshService, meshRefFromSsm, DEFAULT_APP_PORT } from './mesh';
 import { containerCpuParameter } from './container-cpu';
@@ -30,7 +31,7 @@ export class LoadStack extends cdk.Stack {
     // GET /load/{target} can report what was asked for.
     param('Tps', { type: 'Number', minValue: 1, maxValue: 1000000 });
 
-    new MeshService(this, 'Service', {
+    const service = new MeshService(this, 'Service', {
       mesh: meshRefFromSsm(this, 'demo'),
       serviceName: cdk.Fn.join('', [target, '-load']),
       desiredCount: new cdk.CfnParameter(this, 'Tasks', {
@@ -53,5 +54,47 @@ export class LoadStack extends cdk.Stack {
         LOAD_PATH: param('Path', { type: 'String', default: '/', allowedPattern: '/[A-Za-z0-9/._-]*' }),
       },
     });
+
+    // ViaEdge: a generator with no Envoy of its own. Nothing then intercepts
+    // its requests, so <target>.demo.mesh resolves through the zone's wildcard
+    // record to the edge proxy's NLB, and every request enters the mesh there,
+    // with the Host header the edge routes on. TARGET_PORT is the edge's
+    // listener. With ViaEdge false the task definition is exactly the one above.
+    new cdk.CfnParameter(this, 'ViaEdge', {
+      type: 'String',
+      default: 'false',
+      allowedValues: ['false', 'true'],
+      description: 'true: the generator has no Envoy sidecar, so <Target>.demo.mesh resolves to the edge proxy\'s NLB '
+        + 'and every request enters the mesh through the edge proxy',
+    });
+    const viaEdge = new cdk.CfnCondition(this, 'ViaEdgeCondition', {
+      expression: cdk.Fn.conditionEquals(cdk.Fn.ref('ViaEdge'), 'true'),
+    });
+    viaEdge.overrideLogicalId('ViaEdge');
+    const unlessViaEdge = (value: unknown) => cdk.Fn.conditionIf('ViaEdge', cdk.Aws.NO_VALUE, value);
+    const taskDef = service.node.findAll().find((c): c is ecs.CfnTaskDefinition => c instanceof ecs.CfnTaskDefinition)!;
+    const containers = taskDef.containerDefinitions;
+    // The containers resolve to the L1's camelCase properties, which it maps to
+    // CloudFormation's names after this runs; a value inside Fn::If is not
+    // mapped, so the envoy container and the app's DependsOn go in already in
+    // CloudFormation's form.
+    const toCfn = (c: unknown) => (taskDef as any).renderProperties({ containerDefinitions: [c] }).ContainerDefinitions[0];
+    taskDef.containerDefinitions = cdk.Lazy.uncachedAny({
+      produce: (context: cdk.IResolveContext) =>
+        (context.resolve(containers) as any[]).map(c => {
+          if (c.name === 'envoy') {
+            return unlessViaEdge(toCfn(c));
+          }
+          if (c.name === 'app') {
+            return {
+              ...c,
+              dependsOn: unlessViaEdge(toCfn(c).DependsOn),
+              environment: c.environment.map((e: any) => e.name === 'TARGET_PORT'
+                ? { ...e, value: cdk.Fn.conditionIf('ViaEdge', '8080', e.value) } : e),
+            };
+          }
+          return c;
+        }),
+    }) as unknown as ecs.CfnTaskDefinition.ContainerDefinitionProperty[];
   }
 }
