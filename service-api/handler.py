@@ -419,7 +419,7 @@ def create_load(target, body):
         return _resp(404, {"error": f"service '{target}' is not in the mesh"})
     path = body.get("path", "/")
     if not isinstance(path, str) or not PATH_RE.match(path):
-        raise BadRequest("path must be a URL path, like /call/predict")
+        raise BadRequest("path must be a URL path, like /forward/predict")
     tps = _int(body, "tps", None, 1, 1_000_000)
     delay = _int(body, "delayMs", 0, 0, 10000)
     response, request = _int(body, "responseBytes", 0, 0, 262144), _int(body, "requestBytes", 0, 0, 262144)
