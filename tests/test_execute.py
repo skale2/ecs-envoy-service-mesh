@@ -280,6 +280,17 @@ def test_binary_output_is_cut_to_fit_lambda_s_response_limit(monkeypatch, ssm):
     assert stdout.endswith(f"--output cut at {kept} characters to fit the API's response--")
 
 
+def test_bytes_that_decode_to_replacement_characters_are_cut_to_fit_too(monkeypatch, ssm):
+    # Each U+FFFD is 3 bytes in the body but 6 once Lambda's Python 3.11 runtime encodes the response.
+    s3 = FakeS3(bytes(range(0x80, 0x100)) * (handler.MAX_OUTPUT_BYTES // 128))
+    monkeypatch.setattr(handler, "s3", s3)
+    ssm.answers.append({"Status": "Success", "ResponseCode": 0, "StandardOutputContent": "\ufffd" * 24000,
+                        "StandardErrorContent": "", "CommandId": "c", "InstanceId": "i-1"})
+    resp = handler.execute_command("envoy-b", "cat /bin/sh", SECOND)
+    assert len(json.dumps(resp)) < 6 * 1024 * 1024
+    assert json.loads(resp["body"])["stdout"].endswith("characters to fit the API's response--")
+
+
 def test_text_output_of_a_megabyte_is_not_cut_to_fit(monkeypatch, ssm):
     s3 = FakeS3("é".encode() * (handler.MAX_OUTPUT_BYTES // 2))
     stdout = run(monkeypatch, ssm, s3, "é" * 24000)["stdout"]
