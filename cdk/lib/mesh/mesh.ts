@@ -264,8 +264,9 @@ export class Mesh extends Construct {
     });
 
     // One wildcard record for the whole mesh, so creating a service never
-    // waits on a Route 53 change. A name with no service behind it gets a 404
-    // from the edge proxy.
+    // waits on a Route 53 change. A name with no service behind it falls
+    // through to the edge proxy's passthrough route, which has no original
+    // destination to send it to, so it gets a 503 "no healthy upstream".
     new route53.ARecord(this, 'WildcardDnsRecord', {
       zone: controlPlane.hostedZone,
       recordName: '*',
