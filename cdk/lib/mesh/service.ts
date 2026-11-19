@@ -97,7 +97,14 @@ export class MeshService extends Construct {
       desiredCount: props.desiredCount ?? 1,
       enableExecuteCommand: true,
       capacityProviderStrategy: [{ capacityProvider: mesh.capacityProvider, weight: 1 }],
-      deploymentConfiguration: { minimumHealthyPercent: 100, maximumPercent: 200 },
+      deploymentConfiguration: {
+        minimumHealthyPercent: 100,
+        maximumPercent: 200,
+        // A deployment whose tasks keep failing (an image that won't pull, an
+        // app that won't start) is stopped and rolled back in minutes, so its
+        // stack fails rather than waiting hours for tasks that never come up.
+        deploymentCircuitBreaker: { enable: true, rollback: true },
+      },
       networkConfiguration: {
         awsvpcConfiguration: {
           securityGroups: [mesh.taskSgId],

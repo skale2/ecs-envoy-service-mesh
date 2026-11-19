@@ -355,6 +355,10 @@
           "Ref": "MeshclusterName"
         },
         "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          },
           "MaximumPercent": 200,
           "MinimumHealthyPercent": 100
         },
