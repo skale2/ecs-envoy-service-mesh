@@ -38,10 +38,73 @@
     table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     th, td { padding: 3px 0 3px 10px; text-align: right; font-weight: 400; }
     th:first-child, td:first-child { padding-left: 0; text-align: left; }
-    .float-tooltip-kap {
-      background: var(--panel) !important; border: 1px solid var(--line); border-radius: 8px;
-      padding: 10px 12px !important; color: var(--text) !important; font: 13px/1.5 "Amazon Ember", system-ui, sans-serif;
+    /* Hover card: one at a time, beside the pointer. --k is a kind's colour. */
+    #tip {
+      position: fixed; left: 0; top: 0; z-index: 3; width: 364px; padding: 16px 18px 18px;
+      display: none; pointer-events: none; line-height: 1.3;
+      background: #161616; border: 1px solid #343330; border-top: 3px solid var(--accent);
+      border-radius: 12px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.7);
     }
+    #tip.on { display: block; animation: tip-in .14s ease-out; }
+    @keyframes tip-in { from { opacity: 0; translate: 0 6px; } }
+    #tip svg { display: block; overflow: visible; }
+    .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 20px; font-weight: 600; }
+    .head .to { color: var(--muted); font-weight: 400; }
+    .who { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+    .who i, .chip i { width: 10px; height: 10px; border-radius: 50%; background: var(--k); box-shadow: 0 0 10px var(--k); }
+    .pill {
+      margin-left: auto; padding: 4px 10px; border-radius: 999px; white-space: nowrap;
+      font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+      background: color-mix(in srgb, var(--k) 16%, transparent); border: 1px solid color-mix(in srgb, var(--k) 60%, transparent);
+    }
+    .label {
+      display: flex; justify-content: space-between; align-items: baseline; margin: 16px 0 6px;
+      font-size: 12px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted);
+    }
+    .label em { font-style: normal; letter-spacing: normal; text-transform: none; font-weight: 400; font-size: 13px; }
+    .big { font-size: 42px; font-weight: 600; line-height: 1; }
+    .mid { font-size: 24px; font-weight: 600; line-height: 1.1; }
+    .unit { margin-left: 6px; color: var(--muted); font-size: 14px; }
+    .row { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+    .pair { display: flex; gap: 28px; align-items: baseline; margin-bottom: 2px; }
+    .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .timed {
+      display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 8px 12px 6px 6px; border-radius: 10px;
+      background: color-mix(in srgb, var(--k) 13%, transparent); border: 1px solid color-mix(in srgb, var(--k) 50%, transparent);
+    }
+    .timed b { display: block; font-size: 16px; }
+    .timed span { color: var(--muted); font-size: 13px; }
+    .tag {
+      padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .02em;
+      text-transform: none; color: var(--text);
+      background: color-mix(in srgb, var(--k) 16%, transparent); border: 1px solid color-mix(in srgb, var(--k) 60%, transparent);
+    }
+    .keys { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+    .key { display: inline-block; width: 12px; height: 8px; margin-right: 6px; border-radius: 2px; background: var(--k); }
+    .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; min-height: 28px; }
+    .zone { display: flex; align-items: center; gap: 10px; }
+    .ok { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 13px; }
+    .err {
+      display: inline-flex; align-items: center; gap: 6px; margin-left: auto; padding: 4px 12px 4px 9px; border-radius: 999px;
+      font-size: 14px; font-weight: 600; color: var(--text);
+      background: color-mix(in srgb, var(--slower) 16%, transparent); border: 1px solid color-mix(in srgb, var(--slower) 65%, transparent);
+    }
+    .err svg { color: var(--slower); }
+    .err .bang { stroke: #141414; }
+    .err.loud .bang { stroke: var(--slower); }
+    .err.loud { background: var(--slower); border-color: var(--slower); color: #141414; }
+    .err.loud svg { color: #141414; }
+    .tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-top: 12px; }
+    .tasks i { width: 10px; height: 10px; border-radius: 2px; background: var(--k); }
+    .tasks span { margin-left: 8px; color: var(--muted); font-size: 13px; }
+    .chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 5px; font-size: 14px; }
+    .chain .to { color: var(--muted); }
+    .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px 4px 7px; border-radius: 6px; background: #262523; }
+    .chip i { width: 8px; height: 8px; }
+    .delay { display: inline-flex; align-items: center; gap: 5px; margin-left: 4px; color: var(--muted); }
+    .mono { margin-top: 6px; font: 12px "Amazon Ember Mono", "Amazon Ember Monospace", ui-monospace, Menlo, monospace; color: var(--muted); }
+    .steps { margin-top: 8px; font-size: 13px; }
+    .steps td:last-child { font-weight: 600; }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/force-graph@1.52.0/dist/force-graph.min.js"
           integrity="sha384-isW4dF8tfo3t+I2iiIdnz1MFV+hW1Vn3YyY2PmAgPbRQaW7Biahepz8fTRR+nLxm"
@@ -72,6 +135,7 @@
   </div>
   <div id="feed" class="panel"></div>
   <div id="detail" class="panel"></div>
+  <div id="tip"></div>
   <div id="graph"></div>
 
   <script>
@@ -172,6 +236,7 @@
     let fitted = false;           // after that, the view is the user's
     let loose = null;             // the group being dragged, free until it settles
     let selected = null;
+    let hovered = null;           // the node or link under the pointer
 
     const radius = n => 4 + 3 * Math.log10(1 + (n.shownTraffic ?? 0));
     const loadTarget = id => id.slice(0, -'-load'.length);
@@ -239,9 +304,11 @@
     // ---------------------------------------------------------------------
 
     // The services a load test's requests pass through, in order: the
-    // generator, its target, then each hop of a /call/... path.
+    // generator, its target, then each hop of a /forward/... path. Load
+    // tests started before the route got that name still send /call/ paths.
     function chainOf(test) {
-      const hops = test.path.startsWith('/call/') ? test.path.slice('/call/'.length).split('/').filter(Boolean) : [];
+      const route = test.path.match(/^\/(forward|call)\//)?.[0];
+      const hops = route ? test.path.slice(route.length).split('/').filter(Boolean) : [];
       return [`${test.target}-load`, test.target, ...hops];
     }
 
@@ -322,6 +389,11 @@
         ctx.lineWidth = 1.5 / scale;
         ctx.beginPath(); ctx.arc(n.x, n.y, r + 4 / scale, 0, 2 * Math.PI); ctx.stroke();
       }
+      if (n === hovered) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2 / scale;
+        ctx.beginPath(); ctx.arc(n.x, n.y, r + 7 / scale, 0, 2 * Math.PI); ctx.stroke();
+      }
 
       ctx.font = `${12 / scale}px "Amazon Ember", system-ui, sans-serif`;
       ctx.textAlign = 'center';
@@ -337,42 +409,291 @@
       ctx.globalAlpha = 1;
     }
 
-    const muted = text => `<span style="color:${C.muted}">${text}</span>`;
-
-    function nodeTooltip(n) {
-      const test = n.kind === 'load' && loads.get(n.id);
-      if (test) return `
-        <b>${esc(n.id)}</b> · ${n.tasks} task${n.tasks === 1 ? '' : 's'}<br>
-        asked for ${fmtTps(test.tps)} TPS · ${test.delayMs} ms delay · ${esc(test.path)}<br>
-        sending ${fmtTps(n.outbound.tps)} TPS · ${fmtPct(n.outbound.errorRate)} errors
-        ${stepsTable(test)}`;
-      return `
-        <b>${esc(n.id)}</b> · ${n.tasks} task${n.tasks === 1 ? '' : 's'}<br>
-        in: ${fmtTps(n.inbound.tps)} TPS · ${fmtPct(n.inbound.errorRate)} errors ·
-            p50 ${fmtMs(n.inbound.p50Ms)} · p99 ${fmtMs(n.inbound.p99Ms)}<br>
-        out: ${fmtTps(n.outbound.tps)} TPS`;
-    }
-
-    function linkTooltip(l) {
-      const step = stepMs(l);
-      return `
-        <b>${esc(end(l.source))} → ${esc(end(l.target))}</b><br>
-        ${fmtTps(l.tps)} TPS · ${fmtPct(l.errorRate)} errors<br>
-        p50 ${fmtMs(l.p50Ms)} · p99 ${fmtMs(l.p99Ms)}` + (step ? `<br>
-        ${muted(`of the p50, ${esc(step.down.via)}: ${fmtMs(step.down.ms)}`)}<br>
-        <b>this hop: ~${fmtStep(step.ms)}</b> ${muted(hopVia(l))}` : '')
-        + (l.sameZonePct == null ? '' : `<br>${muted(`${fmtPct(l.sameZonePct / 100)} of calls stayed in the caller's zone`)}`)
-        + (l.measuredBy == null ? '' : `<br>${muted(l.measuredBy === 'envoy'
-            ? "timed by the caller's Envoy, so it excludes the app's hop to it"
-            : 'timed by the calling app, so it covers the whole call')}`);
-    }
-
     // What the hop's time is spent on, which is the comparison the demo makes.
     const HOP_VIA = { nlb: 'network + NLB', alb: 'network + ALB' };
 
     function hopVia(l) {
       return HOP_VIA[nodes.get(end(l.target))?.kind] ?? 'network + Envoy';
     }
+
+    // ---------------------------------------------------------------------
+    // Hover cards. One card is built, for whatever is under the pointer,
+    // when the pointer gets there; it is rebuilt on each poll while it stays.
+    // ---------------------------------------------------------------------
+
+    const SPARK = 60;             // samples in a card's sparkline: three minutes
+    const W = 364;                // a card's inner width
+    const SURFACE = '#161616';    // the card; rings in it keep a marker clear of what it sits on
+    const OWN_TIME = '#4a4743';   // time a service spends answering, rather than on a hop
+    const KIND_NAME = { service: 'mesh service', alb: 'ALB-fronted', nlb: 'NLB-fronted', load: 'load generator', edge: 'edge proxy' };
+    // A hop wears the colour of what it passes through: Envoy, an ALB or an NLB.
+    const HOP_COLOR = { nlb: C.nlb, alb: C.alb };
+    const hopColor = id => HOP_COLOR[nodes.get(id)?.kind] ?? C.service;
+    const kindColor = id => KIND_COLOR[nodes.get(id)?.kind] ?? C.muted;
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    let svgIds = 0;               // for the gradients and clips inside a card
+
+    const ICON = {
+      ok: '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M2.5 7.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+      warn: '<svg width="15" height="15" viewBox="0 0 15 15"><circle cx="7.5" cy="7.5" r="7" fill="currentColor"/><path class="bang" d="M7.5 3.8v4.4M7.5 11v.1" stroke-width="1.8" stroke-linecap="round"/></svg>',
+      clock: '<svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 4v3.2l2.2 1.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+    };
+
+    // Keeps the last SPARK values of a rate on the node or link it belongs to.
+    function remember(obj, key, value) {
+      const ring = obj[key] ??= [];
+      ring.push(value);
+      if (ring.length > SPARK) ring.shift();
+    }
+
+    // A rate over the last few polls, newest at the right. Time runs at a
+    // fixed pace, so a short history draws a short line. The scale starts at
+    // zero, and two sparklines of one measure can share a maximum.
+    function spark(values = [], w, h, color, max = Math.max(...values)) {
+      if (values.length < 2) return `<svg width="${w}" height="${h}"></svg>`;
+      const step = (w - 12) / (SPARK - 1), base = h - 1;
+      const pts = values.map((v, i) => [w - 6 - (values.length - 1 - i) * step, base - (max > 0 ? v / max : 0) * (h - 9)]);
+      const line = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+      const [x0] = pts[0], [x1, y1] = pts.at(-1);
+      return `<svg width="${w}" height="${h}">
+        <line x1="0" x2="${w}" y1="${base}" y2="${base}" stroke="#34322f"/>
+        <polygon points="${x0.toFixed(1)},${base} ${line} ${x1.toFixed(1)},${base}" fill="${color}" fill-opacity=".07"/>
+        <polyline points="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle cx="${x1.toFixed(1)}" cy="${y1.toFixed(1)}" r="4" fill="${color}" stroke="${SURFACE}" stroke-width="2"/></svg>`;
+    }
+
+    const latencyNumbers = t => `<div class="pair">
+        <span><b class="mid">${fmtMs(t.p50Ms)}</b><span class="unit">p50</span></span>
+        <span><b class="mid">${fmtMs(t.p99Ms)}</b><span class="unit">p99</span></span></div>`;
+
+    // p50 to p99 on one log scale, the same in every card, over the legend's
+    // three bands: where the bar sits says how fast the calls are.
+    const LATENCY_MS = [0.5, 1000];
+    function latencyBar(p50, p99) {
+      if (p50 == null || p99 == null) return '';
+      const pad = 8, [lo, hi] = LATENCY_MS;
+      const at = ms => Math.log10(Math.min(hi, Math.max(lo, ms)) / lo) / Math.log10(hi / lo);
+      const x = ms => pad + at(ms) * (W - 2 * pad);
+      const id = `zones${++svgIds}`, a = x(p50), b = Math.max(a, x(p99));
+      // The two tags stay clear of each other, however close the markers are.
+      const spread = Math.max(0, 30 - (b - a)) / 2;
+      let ta = a - spread, tb = b + spread;
+      const shift = Math.max(0, pad + 10 - ta) - Math.max(0, tb - (W - pad - 10));
+      ta += shift; tb += shift;
+      const stops = [[0, C.fast], [at(25), C.fast], [at(25), C.slow], [at(100), C.slow], [at(100), C.slower], [1, C.slower]]
+        .map(([offset, color]) => `<stop offset="${offset.toFixed(4)}" stop-color="${color}"/>`).join('');
+      const ticks = [[1, '1 ms'], [10, '10'], [25, '25'], [100, '100'], [1000, '1 s']].map(([ms, text]) => `
+        <line x1="${x(ms)}" x2="${x(ms)}" y1="37" y2="41" stroke="#5c5954"/>
+        <text x="${x(ms)}" y="54" text-anchor="${ms === hi ? 'end' : 'middle'}">${text}</text>`).join('');
+      const marker = cx => `<circle cx="${cx}" cy="28" r="4" fill="${C.text}" stroke="${SURFACE}" stroke-width="2"/>`;
+      return `<svg width="${W}" height="58" font-size="11" fill="${C.muted}">
+        <defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${pad}" x2="${W - pad}">${stops}</linearGradient></defs>
+        <rect x="${pad}" y="25" width="${W - 2 * pad}" height="6" rx="3" fill="url(#${id})" opacity=".25"/>
+        <rect x="${a - 6}" y="22" width="${b - a + 12}" height="12" rx="6" fill="url(#${id})"/>
+        ${marker(a)}${marker(b)}
+        <text x="${ta}" y="13" text-anchor="middle" fill="${C.text}" font-weight="600">p50</text>
+        <text x="${tb}" y="13" text-anchor="middle" fill="${C.text}" font-weight="600">p99</text>
+        ${ticks}</svg>`;
+    }
+
+    // One whole split into parts: widths in proportion, 2px apart, round
+    // outer ends. A part at zero draws nothing; a sliver is kept visible.
+    function splitBar(parts, h = 12) {
+      const shown = parts.filter(p => p.ms > 0);
+      if (!shown.length) return '';
+      const total = shown.reduce((sum, p) => sum + p.ms, 0), room = W - 2 * (shown.length - 1);
+      const raw = shown.map(p => room * p.ms / total), min = 3;
+      const thin = raw.filter(w => w < min).length, rest = raw.filter(w => w >= min).reduce((a, b) => a + b, 0);
+      const fit = rest ? (room - min * thin) / rest : 1;
+      const id = `clip${++svgIds}`;
+      let x = 0;
+      const rects = shown.map((p, i) => {
+        const w = raw[i] < min ? min : raw[i] * fit;
+        const rect = `<rect x="${x.toFixed(1)}" width="${w.toFixed(1)}" height="${h}" fill="${p.color}"/>`;
+        x += w + 2;
+        return rect;
+      });
+      return `<svg width="${W}" height="${h}" style="margin-top:8px">
+        <defs><clipPath id="${id}"><rect width="${W}" height="${h}" rx="${h / 2}"/></clipPath></defs>
+        <g clip-path="url(#${id})">${rects.join('')}</g></svg>`;
+    }
+
+    // What this hop added to the p50, beside what the service it called
+    // spent answering. See stepMs: it is an estimate.
+    function hopBlock(l, step) {
+      const color = hopColor(end(l.target));
+      return `
+        <div class="label">This hop<em>of the ${fmtMs(l.p50Ms)} p50</em></div>
+        <div><b class="mid">~${fmtStep(step.ms)}</b><span class="unit">${esc(hopVia(l))}</span></div>
+        ${splitBar([{ ms: step.ms, color }, { ms: step.down.ms, color: OWN_TIME }])}
+        <div class="keys"><span><i class="key" style="--k:${color}"></i>this hop</span>
+          <span><i class="key" style="--k:${OWN_TIME}"></i>${esc(step.down.via)} · ${fmtMs(step.down.ms)}</span></div>`;
+    }
+
+    // How many of an edge's calls were answered from the caller's own zone.
+    function zoneRing(pct) {
+      if (pct == null) return '<span></span>';
+      const r = 14, around = 2 * Math.PI * r;
+      const text = pct >= 99 && pct < 100 ? `${Math.min(99.9, pct).toFixed(1)}%` : `${Math.round(pct)}%`;
+      return `<div class="zone"><svg width="38" height="38">
+          <circle cx="19" cy="19" r="${r}" fill="none" stroke="#3a3835" stroke-width="6"/>
+          <circle cx="19" cy="19" r="${r}" fill="none" stroke="${C.text}" stroke-width="6"
+                  stroke-dasharray="${(around * pct / 100).toFixed(2)} ${around.toFixed(2)}" transform="rotate(-90 19 19)"/></svg>
+        <div><b class="mid">${text}</b><span class="unit">same zone</span></div></div>`;
+    }
+
+    // Quiet at zero. Any failure shows in the error colour with an icon, and
+    // the badge fills above 1%, where the edge's particles turn red too.
+    function errorBadge(rate) {
+      rate = Math.min(1, rate);   // two counters read a moment apart can overshoot
+      if (!rate) return `<span class="ok">${ICON.ok}no errors</span>`;
+      const text = rate < 0.0001 ? '<0.01%' : rate < 0.001 ? `${(100 * rate).toFixed(2)}%` : fmtPct(rate);
+      return `<span class="err${rate > 0.01 ? ' loud' : ''}">${ICON.warn}${text} errors</span>`;
+    }
+
+    // Which side timed an edge, drawn as the stretch of the call its numbers
+    // cover. A caller's Envoy times from itself to the upstream, so it leaves
+    // out the app's hop to the sidecar; an app with no sidecar times the
+    // whole call. They are different measurements, and the badge says which.
+    function timedBadge(l) {
+      if (l.measuredBy == null) return '';
+      const from = end(l.source), to = end(l.target), envoy = l.measuredBy === 'envoy';
+      const edge = nodes.get(from)?.kind === 'edge';
+      const lb = { alb: 'ALB', nlb: 'NLB' }[nodes.get(to)?.kind];
+      const stops = [
+        ...(edge ? [] : [{ name: 'app', color: kindColor(from) }]),
+        ...(envoy ? [{ name: edge ? 'edge' : 'envoy', color: edge ? C.edge : C.service, box: true }] : []),
+        ...(lb ? [{ name: lb, color: hopColor(to), box: true }] : []),
+        { name: 'target', color: kindColor(to) },
+      ];
+      const timedFrom = envoy && !edge ? 1 : 0, y = 26;
+      const xs = stops.map((_, i) => 14 + i * 118 / (stops.length - 1));
+      const lines = xs.slice(1).map((x, i) => `<line x1="${xs[i]}" x2="${x}" y1="${y}" y2="${y}" stroke-width="2" ${
+        i < timedFrom ? 'stroke="#6a6660" stroke-dasharray="2 4"' : `stroke="${C.text}"`}/>`).join('');
+      const marks = stops.map((s, i) => s.box
+        ? `<rect x="${xs[i] - 7}" y="${y - 7}" width="14" height="14" rx="3" fill="${s.color}" stroke="${SURFACE}" stroke-width="2"/>`
+        : `<circle cx="${xs[i]}" cy="${y}" r="6" fill="${s.color}" stroke="${SURFACE}" stroke-width="2"/>`).join('');
+      const names = stops.map((s, i) => `<text x="${xs[i]}" y="50" text-anchor="middle">${s.name}</text>`).join('');
+      const bracket = `<path d="M${xs[timedFrom]} 14V8H${xs.at(-1)}V14" fill="none" stroke="${C.text}" stroke-width="2" stroke-linejoin="round"/>`;
+      return `<div class="timed" style="--k:${envoy ? C.service : hopColor(to)}">
+        <svg width="148" height="54" font-size="11" fill="${C.muted}">${bracket}${lines}${marks}${names}</svg>
+        <div><b>${envoy ? 'Timed by Envoy' : 'Timed by the app'}</b>
+          <span>${!envoy ? 'covers the whole call' : edge ? 'the edge proxy is the caller' : 'excludes app → Envoy hop'}</span></div></div>`;
+    }
+
+    // Who timed a node's inbound edges. A mix is called out, because their
+    // average is neither measurement.
+    function timedTag(id, edges) {
+      const by = new Set(edges.map(l => l.measuredBy));
+      const [color, text] = by.size > 1 ? [C.slow, 'Envoy + app timings mixed']
+        : by.has('app') ? [hopColor(id), 'timed by the app'] : [C.service, 'timed by Envoy'];
+      return `<span class="tag" style="--k:${color}">${text}</span>`;
+    }
+
+    const who = id => `<span class="who" style="--k:${kindColor(id)}"><i></i>${esc(id)}</span>`;
+
+    function linkCard(l) {
+      const step = stepMs(l);
+      return `
+        <div class="head">${who(end(l.source))}<span class="to">→</span>${who(end(l.target))}</div>
+        ${timedBadge(l)}
+        <div class="row" style="margin-top:16px">
+          <div><b class="big">${fmtTps(l.tps)}</b><span class="unit">req/s</span></div>
+          ${spark(l.tpsSeen, 170, 42, C.text)}</div>
+        ${l.p50Ms == null ? '' : `<div class="label">Latency</div>${latencyNumbers(l)}${latencyBar(l.p50Ms, l.p99Ms)}`}
+        ${step ? hopBlock(l, step) : ''}
+        <div class="foot">${zoneRing(l.sameZonePct)}${errorBadge(l.errorRate)}</div>`;
+    }
+
+    function nodeCard(n) {
+      const test = n.kind === 'load' && loads.get(n.id), shown = Math.min(n.tasks, 48);
+      return `<div style="--k:${KIND_COLOR[n.kind]}">
+        <div class="head">${who(n.id)}<span class="pill">${KIND_NAME[n.kind] ?? esc(n.kind)}</span></div>
+        <div class="tasks">${'<i></i>'.repeat(shown)}${n.tasks > shown ? `<span>+${n.tasks - shown}</span>` : ''}<span>${plural(n.tasks, 'task')}</span></div>
+        ${test ? loadBody(n, test) : serviceBody(n)}</div>`;
+    }
+
+    // In and out on one scale, then how fast it answers its callers, as they timed it.
+    function serviceBody(n) {
+      const color = KIND_COLOR[n.kind];
+      const max = Math.max(1, ...(n.inSeen ?? []), ...(n.outSeen ?? []));
+      const side = (name, rate, seen) => `<div><div class="label">${name}</div>
+          <div><b class="mid">${fmtTps(rate.tps)}</b><span class="unit">req/s</span></div>
+          <div style="margin-top:8px">${spark(seen, 174, 34, color, max)}</div></div>`;
+      const callers = [...links.values()].filter(l => end(l.target) === n.id);
+      const inbound = n.kind === 'edge'
+        ? '<div><div class="label">In</div><div><b class="mid">–</b><span class="unit">from outside the mesh</span></div></div>'
+        : side('In', n.inbound, n.inSeen);
+      const answering = callers.length && n.inbound.p50Ms != null
+        ? `<div class="label">Latency in${timedTag(n.id, callers)}</div>${latencyNumbers(n.inbound)}${latencyBar(n.inbound.p50Ms, n.inbound.p99Ms)}`
+        : '';
+      return `<div class="sides">${inbound}${side('Out', n.outbound, n.outSeen)}</div>${answering}
+        <div class="foot"><span></span>${errorBadge((n.kind === 'edge' ? n.outbound : n.inbound).errorRate)}</div>`;
+    }
+
+    // What a load test asks for and sends, the path its requests take, and
+    // where their time goes.
+    function loadBody(n, test) {
+      const sent = n.outbound.tps, share = Math.min(1, sent / test.tps);
+      const chips = chainOf(test).slice(1).map(id => `<span class="chip" style="--k:${kindColor(id)}"><i></i>${esc(id)}</span>`);
+      return `
+        <div class="label">Sending<em>of ${fmtTps(test.tps)} asked</em></div>
+        <div class="row"><div><b class="big">${fmtTps(sent)}</b><span class="unit">req/s</span></div>${spark(n.outSeen, 170, 42, C.load)}</div>
+        <svg width="${W}" height="8" style="margin-top:10px"><rect width="${W}" height="8" rx="4" fill="${C.load}" fill-opacity=".22"/>
+          <rect width="${(W * share).toFixed(1)}" height="8" rx="4" fill="${C.load}"/></svg>
+        <div class="label">Target and path</div>
+        <div class="chain">${chips.join('<span class="to">→</span>')}<span class="delay">${ICON.clock}${test.delayMs} ms</span></div>
+        <div class="mono">${esc(test.path)}</div>
+        ${timeBlock(test)}
+        <div class="foot"><span></span>${errorBadge(n.outbound.errorRate)}</div>`;
+    }
+
+    // Each hop's share of a load test's p50, and the delay its last service adds.
+    function timeBlock(test) {
+      const chain = chainOf(test), first = links.get(`${chain[0]} ${chain[1]}`);
+      const parts = chain.slice(1).map((to, i) => {
+        const l = links.get(`${chain[i]} ${to}`), step = l && stepMs(l);
+        return { name: `${chain[i]} → ${to}`, ms: step?.ms, color: hopColor(to), text: step ? fmtStep(step.ms) : '–' };
+      });
+      parts.push({ name: `${chain.at(-1)} answers`, ms: test.delayMs, color: OWN_TIME, text: `${test.delayMs} ms delay` });
+      const rows = parts.map(p => `<tr><td><i class="key" style="--k:${p.color}"></i>${esc(p.name)}</td><td>${p.text}</td></tr>`);
+      return `<div class="label">Where the time goes${first?.p50Ms == null ? '' : `<em>p50 ${fmtMs(first.p50Ms)}</em>`}</div>
+        ${splitBar(parts)}<table class="steps">${rows.join('')}</table>`;
+    }
+
+    const tip = $('tip');
+    let pointerX = 0, pointerY = 0;
+
+    function hover(obj) {
+      hovered = obj;
+      tip.classList.toggle('on', obj != null);
+      if (obj) renderTip();
+    }
+
+    function renderTip() {
+      const link = 'source' in hovered;
+      tip.innerHTML = link ? linkCard(hovered) : nodeCard(hovered);
+      tip.style.setProperty('--accent', link ? latencyColor(hovered.p99Ms) : KIND_COLOR[hovered.kind]);
+      placeTip();
+    }
+
+    // Beside the pointer, on whichever side has room.
+    function placeTip() {
+      const gap = 20, margin = 12, w = tip.offsetWidth, h = tip.offsetHeight;
+      let x = pointerX + gap, y = pointerY + gap;
+      if (x + w > innerWidth - margin) x = pointerX - gap - w;
+      if (y + h > innerHeight - margin) y = pointerY - gap - h;
+      x = Math.max(margin, x);
+      y = Math.max(margin, Math.min(y, innerHeight - margin - h));
+      tip.style.transform = `translate(${x}px, ${y}px)`;
+    }
+
+    addEventListener('pointermove', e => {
+      pointerX = e.clientX; pointerY = e.clientY;
+      if (hovered) placeTip();
+    });
+    $('graph').addEventListener('pointerleave', () => tip.classList.remove('on'));
+    $('graph').addEventListener('pointerenter', () => { if (hovered) tip.classList.add('on'); });
 
     const graph = ForceGraph()($('graph'))
       .backgroundColor('rgba(0, 0, 0, 0)')
@@ -382,13 +703,14 @@
         ctx.fillStyle = color;
         ctx.beginPath(); ctx.arc(n.x, n.y, radius(n) + 3, 0, 2 * Math.PI); ctx.fill();
       })
-      .nodeLabel(nodeTooltip)
+      .onNodeHover(hover)
       .onNodeClick(n => { selected = n.id; renderDetail(); })
       .onBackgroundClick(() => { selected = null; renderDetail(); })
       .linkCurvature(0.18)                          // A→B and B→A arc to opposite sides
-      .linkColor(l => `${latencyColor(l.p99Ms)}99`)
-      .linkWidth(l => 1 + 2 * Math.log10(1 + l.shownTps))
-      .linkLabel(linkTooltip)
+      .linkColor(l => `${latencyColor(l.p99Ms)}${l === hovered ? '' : '99'}`)
+      .linkWidth(l => 1 + 2 * Math.log10(1 + l.shownTps) + (l === hovered ? 2 : 0))
+      .linkHoverPrecision(6)
+      .onLinkHover(hover)
       // Particle count, size and speed all grow with TPS; red means errors.
       .linkDirectionalParticles(l => Math.min(10, Math.ceil(Math.log2(1 + l.tps))))
       .linkDirectionalParticleWidth(l => 2.5 + Math.log10(1 + l.shownTps) / 2)
@@ -611,6 +933,8 @@
       // Edges take two polls to measure, and the layout groups services by
       // their edges, so the first layout waits for the second poll.
       if (first) { renderFeed(); return; }
+      for (const l of links.values()) remember(l, 'tpsSeen', l.tps);
+      for (const n of nodes.values()) { remember(n, 'inSeen', n.inbound.tps); remember(n, 'outSeen', n.outbound.tps); }
 
       // When the shape changes, lay it out fully before drawing and reframe
       // it. When only the rates change, leave the layout and the view alone.
@@ -635,6 +959,11 @@
       if (!first) renderHud(edges);
       renderFeed();
       if (selected) renderDetail();
+      // An open card follows its node or link; it closes if that is gone.
+      if (hovered) {
+        const current = 'source' in hovered ? links.get(`${end(hovered.source)} ${end(hovered.target)}`) : nodes.get(hovered.id);
+        if (current === hovered) renderTip(); else hover(null);
+      }
     }
 
     poll();
