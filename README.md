@@ -162,7 +162,7 @@ mesh list
 mesh delete checkout
 ```
 
-`mesh create <name> <image-uri>` runs your own image instead of the sample app. Run `mesh help` for the full list.
+`mesh create <name> <image-uri>` runs your own image instead of the sample app. Use an immutable tag or a digest: hosts reuse a cached image of the same tag rather than pulling it again. Run `mesh help` for the full list.
 
 `mesh create <name> --nlb` builds the comparison case instead: the app alone, with no Envoy sidecar, behind an internal NLB of its own, and `<name>.demo.mesh` a CNAME to that NLB. Its own calls go out uninterrupted and through the next service's NLB, as they would without a mesh. Mesh callers, load generators included, still reach it by name: the control plane gives it an Envoy cluster that points at the NLB.
 

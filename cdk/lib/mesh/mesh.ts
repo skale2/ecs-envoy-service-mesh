@@ -119,8 +119,9 @@ export class Mesh extends Construct {
     // A task starts from the image the host already has, which the boot
     // pre-pull below fetches, instead of asking the registry first (about 10 s
     // per task). The mesh's own images are tagged by content hash, so a cached
-    // copy is never stale. The CloudWatch agent's :latest is the exception: a
-    // host keeps the copy it pulled when it booted.
+    // copy is never stale. A mutable tag is not re-pulled where a host has it
+    // cached: the CloudWatch agent's :latest stays at the copy a host pulled when
+    // it booted, and a user's own image needs an immutable tag or a digest.
     userData.addCommands('echo ECS_IMAGE_PULL_BEHAVIOR=prefer-cached >> /etc/ecs/ecs.config');
     // Envoy holds an inotify instance per file it watches, one per service's
     // endpoints, and every sidecar runs as UID 101. Linux's default of 128 per
