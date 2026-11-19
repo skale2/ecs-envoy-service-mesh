@@ -138,3 +138,27 @@ def test_the_last_graph_s_counters_stand_in_for_reading_every_task(monkeypatch):
         {"source": "envoy-a", "task": "10.0.0.3", "target": "envoy-c", "requests": 12}])
     monkeypatch.setattr(graph, "_counters_at", graph.time.monotonic())
     assert replicas._viewer_ips("envoy-b") == ["10.0.0.1", "10.0.0.2"]
+
+
+def test_back_to_back_replicas_requests_list_cloud_map_once(monkeypatch):
+    graph, calls, now = _graph(monkeypatch), [], [1000.0]
+    services = [{"Name": "edge-proxy", "Id": "srv-edge"}, {"Name": "envoy-b", "Id": "srv-b"}]
+    ips = {"srv-edge": "10.0.0.1", "srv-b": "10.0.0.2"}
+
+    def paginate(operation, key, **kwargs):
+        calls.append(operation)
+        if operation == "list_services":
+            return iter(services)
+        return iter([{"Attributes": {"AWS_INSTANCE_IPV4": ips[kwargs["ServiceId"]]}}])
+
+    monkeypatch.setattr(graph.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(graph, "_paginate", paginate)
+    monkeypatch.setattr(graph, "_stats", lambda ip: {})
+    monkeypatch.setattr(replicas.ddb, "get_item", lambda **kw: {"Item": {"name": {"S": "envoy-b"}}})
+    monkeypatch.setattr(replicas, "_clusters", lambda ip: CLUSTERS)
+    request = {"pathParameters": {"name": "envoy-b"}}
+    assert [replicas.handler(request, None)["statusCode"] for _ in range(2)] == [200, 200]
+    assert calls.count("list_services") == 1 and calls.count("list_instances") == 2
+    now[0] += graph.TASKS_TTL + 1
+    replicas.handler(request, None)
+    assert calls.count("list_services") == 2 and calls.count("list_instances") == 4
