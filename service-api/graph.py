@@ -35,6 +35,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import boto3
 
+import replicas
+
 NAMESPACE_ID = os.environ["NAMESPACE_ID"]
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
 ADMIN_PORT = 9901
@@ -156,6 +158,10 @@ def _kind(name, balanced):
 
 
 def handler(event, context):
+    # This function also serves GET /services/{name}/replicas, which reads
+    # the edge proxy's admin endpoint and so has to run in the VPC too.
+    if event.get("resource") == "/services/{name}/replicas":
+        return replicas.handler(event, context)
     tasks, balanced = _tasks(), _without_sidecar()
     tasks_per_service = Counter(service for service, _ in tasks)
 

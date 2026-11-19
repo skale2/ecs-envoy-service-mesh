@@ -177,5 +177,8 @@ export class MeshServiceApi extends Construct {
     // the app instead of from Envoy.
     props.registryTable.grantReadData(graph);
     this.api.root.addResource('graph').addMethod('GET', new apigw.LambdaIntegration(graph));
+    // GET /services/{name}/replicas reads the edge proxy's admin endpoint, so
+    // the same function answers it.
+    service.addResource('replicas').addMethod('GET', new apigw.LambdaIntegration(graph));
   }
 }

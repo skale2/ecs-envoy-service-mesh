@@ -281,6 +281,7 @@ It needs only `python3` and `botocore` (installed with `awscurl`). The page poll
 ├── service-api/                      REST entrypoint (Python Lambda)
 │   ├── handler.py                    services and load tests, a CloudFormation stack each
 │   ├── graph.py                      GET /graph: per-task request counters
+│   ├── replicas.py                   GET /services/{name}/replicas: the edge proxy's view of a service
 │   └── *-template.json               templates synthesized by bin/templates.ts
 ├── dashboard/                        live mesh graph: index.html and a loopback signing proxy
 ├── scripts/mesh.sh                   the `mesh` command
