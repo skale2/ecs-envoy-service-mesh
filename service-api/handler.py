@@ -32,7 +32,8 @@ CREATING, before it starts the stack; the stack's registry entry
 (Custom::MeshRegistryEntry) makes it READY at the end of every create and
 update; and status.py follows the stack through UPDATING, FAILED and
 DELETING, and removes the row once the stack is gone. The mesh routes READY
-and UPDATING services only.
+and UPDATING services, and a mesh service still CREATING once Cloud Map lists
+one of its tasks; the API shows that one READY once ECS runs a task of it.
 """
 import json
 import math
@@ -219,6 +220,8 @@ def create_service(name, body, by):
         raise BadRequest("name must match [a-z][a-z0-9-]{1,30}")
     if name.endswith("-load"):
         raise BadRequest("names ending in -load are reserved for load tests")
+    if name == "edge-proxy":
+        raise BadRequest("edge-proxy is the mesh's own edge proxy")
     proxy = body.get("proxy") or "envoy"
     if proxy not in PROXIES:
         raise BadRequest(f"proxy must be one of {', '.join(PROXIES)}")
@@ -299,7 +302,7 @@ def get_service(name):
 # GET /services's task counts, kept this long: they are seven DescribeServices
 # calls side by side, ~0.5 s, the whole of the request, and a room asks often.
 LIST_COUNTS_SECONDS = 3
-_list_counts = {"at": 0.0, "counts": {}}
+_list_counts = {"at": 0.0, "names": set(), "counts": {}}
 
 
 def list_services():
@@ -307,8 +310,8 @@ def list_services():
              for item in page["Items"]]
     names = [item["name"]["S"] for item in items]
     cached = _list_counts
-    if time.time() - cached["at"] > LIST_COUNTS_SECONDS or not set(names) <= set(cached["counts"]):
-        cached.update(at=time.time(), counts=_task_counts(names))
+    if time.time() - cached["at"] > LIST_COUNTS_SECONDS or not set(names) <= cached["names"]:
+        cached.update(at=time.time(), names=set(names), counts=_task_counts(names))
     counts = cached["counts"]
     services = sorted((_service(item, counts) for item in items), key=lambda s: s["name"])
     return _resp(200, {"count": len(services), "services": services})
@@ -770,7 +773,7 @@ def _window(slot, lines):
     }
 
 
-def _windows(target, since, tasks, limit=10):
+def _windows(target, since, tasks, limit=10, replaced=False):
     """The load test's latest result windows, oldest first.
 
     Every task ends its windows on the same :00 and :30 boundaries, so the
@@ -780,13 +783,25 @@ def _windows(target, since, tasks, limit=10):
     Only results written after `since`, the current stack's creation time:
     a load test against the same target that was just deleted used the same
     log group name, and its results must not be reported as this one's.
+    After an update (`replaced`), `since` is when it began, and only the
+    generators started since count: the ones it replaced run on for a window
+    or two, at the old settings.
     """
     slots = defaultdict(list)
+    group = f"/ecs/{MESH_DOMAIN}/{target}-load"
     try:
+        streams = {"logStreamNamePrefix": "app/"}
+        if replaced:
+            fresh = [s["logStreamName"] for page in logs.get_paginator("describe_log_streams").paginate(
+                         logGroupName=group, logStreamNamePrefix="app/")
+                     for s in page["logStreams"] if s["creationTime"] >= since.timestamp() * 1000]
+            if not fresh:
+                return []  # the new generators haven't started yet
+            streams = {"logStreamNames": fresh[-100:]}
         pages = logs.get_paginator("filter_log_events").paginate(
-            logGroupName=f"/ecs/{MESH_DOMAIN}/{target}-load",
-            logStreamNamePrefix="app/",
+            logGroupName=group,
             startTime=int(max(since.timestamp(), time.time() - (limit + 2) * 30) * 1000),
+            **streams,
         )
         for page in pages:
             for event in page["events"]:
@@ -820,8 +835,7 @@ def create_load(target, body):
     if tasks > MAX_TASKS:
         raise BadRequest(f"{tps} TPS at these settings needs {tasks} load tasks, and a test can have "
                          f"{MAX_TASKS}: up to {per_task * MAX_TASKS} TPS")
-    created = _create_stack(
-        f"mesh-load-{target}", LOAD_TEMPLATE_URL,
+    params = dict(
         Target=target,
         TargetPort=row["port"]["N"],
         ImageUri=LOAD_IMAGE,
@@ -834,10 +848,32 @@ def create_load(target, body):
         Path=path,
         ContainerCpu=_generator_cpu(task_tps),
     )
-    if not created:
-        return _resp(409, {"error": f"a load test against '{target}' is already running"})
-    return _resp(202, {"target": target, "service": f"{target}-load", "tps": tps, "tasks": tasks,
-                       "taskTps": task_tps, "taskCpu": 2 * _generator_cpu(task_tps) + 64, "status": "STARTING"})
+    summary = {"target": target, "service": f"{target}-load", "tps": tps, "tasks": tasks,
+               "taskTps": task_tps, "taskCpu": 2 * _generator_cpu(task_tps) + 64}
+    if _create_stack(f"mesh-load-{target}", LOAD_TEMPLATE_URL, **params):
+        return _resp(202, {**summary, "status": "STARTING"})
+    return _replace_load(target, params, summary)
+
+
+def _replace_load(target, params, summary):
+    """POST on a running load test: move its stack onto the new settings,
+    which replaces its generators. GET then shows only the new ones' results."""
+    stack = _stack(f"mesh-load-{target}")
+    state = stack["StackStatus"] if stack else "DELETE_IN_PROGRESS"
+    if state.endswith("_IN_PROGRESS") or state.startswith("DELETE"):
+        return _resp(409, {"error": f"the load test against '{target}' is changing; try again in a minute"})
+    if state not in ("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"):
+        return _resp(409, {"error": f"the load test against '{target}' failed ({state}); delete it and create it again"})
+    previous = {k: v for k, v in _load_settings(stack).items()
+                if k in ("tps", "delayMs", "requestBytes", "responseBytes", "path", "tasks")}
+    try:
+        cfn.update_stack(StackName=stack["StackId"], TemplateURL=LOAD_TEMPLATE_URL,
+                         Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()])
+    except cfn.exceptions.ClientError as e:
+        if "No updates are to be performed" not in str(e):
+            raise
+        return _resp(200, {**summary, "status": "UNCHANGED", "previous": previous})
+    return _resp(202, {**summary, "status": "REPLACING", "previous": previous})
 
 
 def _load_settings(stack):
@@ -862,9 +898,12 @@ def get_load(target):
     if not stack:
         return _resp(404, {"error": f"no load test against '{target}'"})
     settings = _load_settings(stack)
-    counts = pool.submit(_task_counts, [f"{target}-load"])
-    windows = _windows(target, stack["CreationTime"], settings["tasks"])
-    running = (counts.result().get(f"{target}-load") or {}).get("running", 0)
+    updated = stack.get("LastUpdatedTime")
+    # The log read on the pool, the counts here: _task_counts uses the pool itself.
+    windows = pool.submit(_windows, target, updated or stack["CreationTime"], settings["tasks"],
+                          replaced=bool(updated))
+    running = (_task_counts([f"{target}-load"]).get(f"{target}-load") or {}).get("running", 0)
+    windows = windows.result()
     return _resp(200, {
         "target": target,
         "service": f"{target}-load",

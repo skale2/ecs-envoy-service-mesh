@@ -83,7 +83,7 @@ def test_get_services_reuses_task_counts_for_a_few_seconds(monkeypatch):
     rows = [row("READY")]
     monkeypatch.setattr(handler.ddb, "get_paginator", lambda op: type("P", (), {"paginate": lambda self, **kw: [{"Items": rows}]})())
     monkeypatch.setattr(handler, "_task_counts", lambda names: calls.append(list(names)) or {n: {"desired": 1, "running": 1} for n in names})
-    monkeypatch.setattr(handler, "_list_counts", {"at": 0.0, "counts": {}})
+    monkeypatch.setattr(handler, "_list_counts", {"at": 0.0, "names": set(), "counts": {}})
     clock = [1000.0]
     monkeypatch.setattr(handler.time, "time", lambda: clock[0])
     handler.list_services(); handler.list_services()
@@ -93,3 +93,16 @@ def test_get_services_reuses_task_counts_for_a_few_seconds(monkeypatch):
     clock[0] += handler.LIST_COUNTS_SECONDS + 1
     handler.list_services()
     assert len(calls) == 3
+
+
+def test_a_row_ecs_has_no_service_for_yet_doesn_t_defeat_the_cache(monkeypatch):
+    calls = []
+    rows = [row("READY"), {"name": {"S": "mx-new"}, "status": {"S": "CREATING"}, "proxy": {"S": "envoy"}}]
+    monkeypatch.setattr(handler.ddb, "get_paginator",
+                        lambda op: type("P", (), {"paginate": lambda self, **kw: [{"Items": rows}]})())
+    # ECS returns nothing for a service its stack hasn't made yet.
+    monkeypatch.setattr(handler, "_task_counts", lambda names: calls.append(1) or {"mx-a": {"desired": 1, "running": 1}})
+    monkeypatch.setattr(handler, "_list_counts", {"at": 0.0, "names": set(), "counts": {}})
+    for _ in range(5):
+        handler.list_services()
+    assert len(calls) == 1
