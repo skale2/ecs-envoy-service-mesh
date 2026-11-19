@@ -173,7 +173,7 @@ export class MeshServiceApi extends Construct {
 
     // GET /load/{target} reads each window's results from the load
     // generator's logs.
-    allow(['logs:FilterLogEvents'], [stack.formatArn({
+    allow(['logs:FilterLogEvents', 'logs:DescribeLogStreams'], [stack.formatArn({
       service: 'logs', resource: 'log-group', resourceName: `/ecs/${props.mesh.meshDomain}/*`,
       arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
     })]);
