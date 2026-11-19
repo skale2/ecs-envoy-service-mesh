@@ -264,6 +264,7 @@ It needs only `python3` and `botocore` (installed with `awscurl`). The page poll
 │       └── mesh/
 │           ├── mesh.ts               the mesh: ECS cluster and hosts, control plane, edge proxy
 │           ├── service.ts            MeshService: a service's app, sidecar, and registry row
+│           ├── dashboard.ts          a CloudWatch dashboard per service, from Envoy's own stats
 │           ├── nlb-front-door.ts     the NLB in front of a service with no sidecar
 │           ├── control-plane.ts      Cloud Map, Route 53, the xDS bucket, the registry, the transformer
 │           ├── edge-proxy.ts         the edge NLB and its standalone Envoy
@@ -282,6 +283,7 @@ It needs only `python3` and `botocore` (installed with `awscurl`). The page poll
 │   ├── handler.py                    services and load tests, a CloudFormation stack each
 │   ├── graph.py                      GET /graph: per-task request counters
 │   ├── replicas.py                   GET /services/{name}/replicas: the edge proxy's view of a service
+│   ├── metrics.py                    GET /services/{name}/metrics[/{target}]: Envoy's stats as time series
 │   └── *-template.json               templates synthesized by bin/templates.ts
 ├── dashboard/                        live mesh graph: index.html and a loopback signing proxy
 ├── scripts/mesh.sh                   the `mesh` command

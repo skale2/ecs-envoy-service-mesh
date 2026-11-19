@@ -12,6 +12,7 @@ import {
   ENVOY_LISTENER_PORT,
 } from './constants';
 import { addAlbFrontDoor } from './alb-front-door';
+import { addServiceDashboard } from './dashboard';
 import { addNlbFrontDoor } from './nlb-front-door';
 import { MeshRef } from './ref';
 import { MeshRegistryEntry } from './registry-entry';
@@ -126,6 +127,9 @@ export class MeshService extends Construct {
         attributes: frontDoor && { proxy, address: frontDoor.dnsName },
       });
       entry.resource.addDependency(service);
+      // It lives and dies with the service. A load generator, which nothing
+      // calls, gets none.
+      addServiceDashboard(this, name, withSidecar);
     }
   }
 }

@@ -509,6 +509,86 @@
       "DependsOn": [
         "ServiceD69D759B"
       ]
+    },
+    "ServiceDashboardE2D6BE7B": {
+      "Type": "AWS::CloudWatch::Dashboard",
+      "Properties": {
+        "DashboardBody": {
+          "Fn::Join": [
+            "",
+            [
+              "{\"widgets\":[{\"type\":\"text\",\"width\":24,\"height\":2,\"properties\":{\"markdown\":\"## ",
+              {
+                "Ref": "ServiceName"
+              },
+              "\\nEnvoy's own stats. **Inbound**: what every caller's Envoy, the edge proxy's included, sends this service. **Outbound**: what its own Envoy sends.\"}},{\"type\":\"metric\",\"width\":8,\"height\":6,\"properties\":{\"title\":\"Inbound requests per minute, by caller\",\"region\":\"",
+              {
+                "Ref": "AWS::Region"
+              },
+              "\",\"view\":\"timeSeries\",\"stacked\":false,\"period\":60,\"yAxis\":{\"left\":{\"min\":0,\"label\":\"requests\",\"showUnits\":false}},\"metrics\":[[{\"expression\":\"SEARCH('{/ecs/envoy-mesh/StatsD,envoy.cluster_name,mesh.service,metric_type} MetricName=\\\"envoy_cluster_upstream_rq_total\\\" envoy.cluster_name=\\\"",
+              {
+                "Ref": "ServiceName"
+              },
+              "\\\"', 'Sum', 60)\",\"id\":\"e0\"}]]}},{\"type\":\"metric\",\"width\":8,\"height\":6,\"properties\":{\"title\":\"Inbound 4xx and 5xx per minute, by caller\",\"region\":\"",
+              {
+                "Ref": "AWS::Region"
+              },
+              "\",\"view\":\"timeSeries\",\"stacked\":false,\"period\":60,\"yAxis\":{\"left\":{\"min\":0,\"label\":\"responses\",\"showUnits\":false}},\"metrics\":[[{\"expression\":\"SEARCH('{/ecs/envoy-mesh/StatsD,envoy.cluster_name,envoy.response_code_class,mesh.service,metric_type} MetricName=\\\"envoy_cluster_upstream_rq_xx\\\" envoy.cluster_name=\\\"",
+              {
+                "Ref": "ServiceName"
+              },
+              "\\\" envoy.response_code_class=\\\"4\\\"', 'Sum', 60)\",\"id\":\"e0\"}],[{\"expression\":\"SEARCH('{/ecs/envoy-mesh/StatsD,envoy.cluster_name,envoy.response_code_class,mesh.service,metric_type} MetricName=\\\"envoy_cluster_upstream_rq_xx\\\" envoy.cluster_name=\\\"",
+              {
+                "Ref": "ServiceName"
+              },
+              "\\\" envoy.response_code_class=\\\"5\\\"', 'Sum', 60)\",\"id\":\"e1\"}]]}},{\"type\":\"metric\",\"width\":8,\"height\":6,\"properties\":{\"title\":\"Inbound latency p99, by caller\",\"region\":\"",
+              {
+                "Ref": "AWS::Region"
+              },
+              "\",\"view\":\"timeSeries\",\"stacked\":false,\"period\":60,\"yAxis\":{\"left\":{\"min\":0,\"label\":\"ms\",\"showUnits\":false}},\"metrics\":[[{\"expression\":\"SEARCH('{/ecs/envoy-mesh/StatsD,envoy.cluster_name,mesh.service,metric_type} MetricName=\\\"envoy_cluster_upstream_rq_time\\\" envoy.cluster_name=\\\"",
+              {
+                "Ref": "ServiceName"
+              },
+              "\\\"', 'p99', 60)\",\"id\":\"e0\"}]]}},{\"type\":\"metric\",\"width\":8,\"height\":6,\"properties\":{\"title\":\"Inbound latency p50, by caller\",\"region\":\"",
+              {
+                "Ref": "AWS::Region"
+              },
+              "\",\"view\":\"timeSeries\",\"stacked\":false,\"period\":60,\"yAxis\":{\"left\":{\"min\":0,\"label\":\"ms\",\"showUnits\":false}},\"metrics\":[[{\"expression\":\"SEARCH('{/ecs/envoy-mesh/StatsD,envoy.cluster_name,mesh.service,metric_type} MetricName=\\\"envoy_cluster_upstream_rq_time\\\" envoy.cluster_name=\\\"",
+              {
+                "Ref": "ServiceName"
+              },
+              "\\\"', 'p50', 60)\",\"id\":\"e0\"}]]}},{\"type\":\"metric\",\"width\":8,\"height\":6,\"properties\":{\"title\":\"2xx answers per minute, by caller's zone and replica's zone\",\"region\":\"",
+              {
+                "Ref": "AWS::Region"
+              },
+              "\",\"view\":\"timeSeries\",\"stacked\":false,\"period\":60,\"yAxis\":{\"left\":{\"min\":0,\"label\":\"answers\",\"showUnits\":false}},\"metrics\":[[{\"expression\":\"SEARCH('{/ecs/envoy-mesh/StatsD,envoy.cluster_name,envoy.response_code_class,mesh.service,metric_type} zone upstream_rq_xx envoy.cluster_name=\\\"",
+              {
+                "Ref": "ServiceName"
+              },
+              "\\\" envoy.response_code_class=\\\"2\\\"', 'Sum', 60)\",\"id\":\"e0\"}]]}},{\"type\":\"metric\",\"width\":8,\"height\":6,\"properties\":{\"title\":\"Healthy replicas, as callers see them\",\"region\":\"",
+              {
+                "Ref": "AWS::Region"
+              },
+              "\",\"view\":\"timeSeries\",\"stacked\":false,\"period\":60,\"yAxis\":{\"left\":{\"min\":0,\"label\":\"replicas\",\"showUnits\":false}},\"metrics\":[[{\"expression\":\"MAX(SEARCH('{/ecs/envoy-mesh/StatsD,envoy.cluster_name,mesh.service,metric_type} MetricName=\\\"envoy_cluster_membership_healthy\\\" envoy.cluster_name=\\\"",
+              {
+                "Ref": "ServiceName"
+              },
+              "\\\"', 'Average', 60))\",\"id\":\"e0\"}]]}}]}"
+            ]
+          ]
+        },
+        "DashboardName": {
+          "Fn::Join": [
+            "",
+            [
+              "mesh-",
+              {
+                "Ref": "ServiceName"
+              }
+            ]
+          ]
+        }
+      }
     }
   },
   "Outputs": {
