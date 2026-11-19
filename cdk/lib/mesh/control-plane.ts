@@ -171,6 +171,7 @@ export class MeshControlPlane extends Construct {
         CLOUDMAP_NAMESPACE_ID: this.namespace.namespaceId,
         MESH_DOMAIN: props.meshDomain,
         REGISTRY_TABLE: this.registryTable.tableName,
+        CLUSTER_ARN: props.clusterArn,
       },
     });
 
@@ -182,6 +183,13 @@ export class MeshControlPlane extends Construct {
       effect: iam.Effect.ALLOW,
       actions: ['servicediscovery:ListServices', 'servicediscovery:ListInstances'],
       resources: ['*'],
+    }));
+    // To leave out the tasks ECS is stopping. Only this cluster's tasks.
+    transformerFn.addToRolePolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ['ecs:DescribeTasks'],
+      resources: ['*'],
+      conditions: { ArnEquals: { 'ecs:cluster': props.clusterArn } },
     }));
 
     // Three triggers, all running the same pass (see transformer.handler).

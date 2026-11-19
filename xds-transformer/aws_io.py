@@ -1,4 +1,4 @@
-"""The transformer's reads and writes: the registry, AWS Cloud Map and S3."""
+"""The transformer's reads and writes: the registry, AWS Cloud Map, Amazon ECS and S3."""
 
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
@@ -8,6 +8,7 @@ import yaml
 
 dynamodb = boto3.client("dynamodb")
 cloudmap = boto3.client("servicediscovery")
+ecs = boto3.client("ecs")
 s3 = boto3.client("s3")
 
 # The port the CDK app gives a service when none is set (DEFAULT_APP_PORT).
@@ -15,6 +16,8 @@ DEFAULT_APP_PORT = 8080
 # Cloud Map calls are independent and network-bound, so they run side by side:
 # a few hundred services in one invocation, instead of minutes of round trips.
 POOL_SIZE = 32
+# The most tasks one DescribeTasks call takes.
+DESCRIBE_BATCH = 100
 
 
 def read_registry(table):
@@ -31,8 +34,8 @@ def read_registry(table):
     return services
 
 
-def discover_endpoints(namespace_id, names):
-    """{service: [{"ip", "port", "az"}, ...]}: the tasks ECS registers in Cloud Map."""
+def discover_endpoints(namespace_id, names, cluster):
+    """{service: [{"ip", "port", "az"}, ...]}: the tasks ECS registers in Cloud Map, less those it is stopping."""
     ids = {}
     namespace = [{"Name": "NAMESPACE_ID", "Values": [namespace_id]}]
     for service in paginate(cloudmap, "list_services", "Services", Filters=namespace):
@@ -46,15 +49,33 @@ def discover_endpoints(namespace_id, names):
         for instance in instances:
             attributes = instance.get("Attributes", {})
             if attributes.get("AWS_INSTANCE_IPV4"):
-                tasks.append({
+                tasks.append((instance["Id"], {
                     "ip": attributes["AWS_INSTANCE_IPV4"],
                     "port": int(attributes.get("AWS_INSTANCE_PORT", DEFAULT_APP_PORT)),
                     "az": attributes.get("AVAILABILITY_ZONE", "unknown"),
-                })
+                }))
         return tasks
 
     with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
-        return dict(zip(names, pool.map(tasks_of, names)))
+        found = dict(zip(names, pool.map(tasks_of, names)))
+    keep = tasks_not_stopping(cluster, [task_id for tasks in found.values() for task_id, _ in tasks])
+    return {name: [task for task_id, task in tasks if task_id in keep] for name, tasks in found.items()}
+
+
+def tasks_not_stopping(cluster, task_ids):
+    """The ids, of those given, of the tasks ECS isn't stopping.
+
+    To stop a task, ECS marks it to stop, takes it out of Cloud Map, waits about
+    14 s and only then stops its containers. Taking it out of Cloud Map raises
+    no event, so the next pass could come as late as the containers stopping,
+    too late for callers to move off. Marking it to stop raises one, and a pass
+    that leaves such tasks out moves callers off while the task still answers.
+    """
+    keep = set()
+    for start in range(0, len(task_ids), DESCRIBE_BATCH):
+        tasks = ecs.describe_tasks(cluster=cluster, tasks=task_ids[start:start + DESCRIBE_BATCH])["tasks"]
+        keep.update(task["taskArn"].rsplit("/", 1)[1] for task in tasks if task["desiredStatus"] == "RUNNING")
+    return keep
 
 
 def upload_if_changed(bucket, key, content):

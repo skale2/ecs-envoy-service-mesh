@@ -14,7 +14,7 @@ from moto import mock_dynamodb
 
 HERE = os.path.dirname(__file__)
 for var in ("SERVICE_TEMPLATE_URL", "NLB_SERVICE_TEMPLATE_URL", "ALB_SERVICE_TEMPLATE_URL", "LOAD_TEMPLATE_URL",
-            "DEMO_IMAGE", "LOAD_IMAGE", "CLUSTER", "MESH_DOMAIN", "S3_BUCKET", "CLOUDMAP_NAMESPACE_ID", "AWS_REGION"):
+            "DEMO_IMAGE", "LOAD_IMAGE", "CLUSTER", "CLUSTER_ARN", "MESH_DOMAIN", "S3_BUCKET", "CLOUDMAP_NAMESPACE_ID", "AWS_REGION"):
     os.environ.setdefault(var, "test")
 os.environ["REGISTRY_TABLE"] = "registry"
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")

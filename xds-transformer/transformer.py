@@ -21,6 +21,7 @@ NAMESPACE_ID = os.environ["CLOUDMAP_NAMESPACE_ID"]
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
 MESH_DOMAIN = os.environ["MESH_DOMAIN"]
 REGION = os.environ["AWS_REGION"]
+CLUSTER = os.environ["CLUSTER_ARN"]
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -56,7 +57,7 @@ def generate_and_upload(services):
     names = sorted(services)
     balanced = load_balancer_addresses(services)
     mesh_services = [name for name in names if name not in balanced]
-    endpoints = aws_io.discover_endpoints(NAMESPACE_ID, mesh_services)
+    endpoints = aws_io.discover_endpoints(NAMESPACE_ID, mesh_services, CLUSTER)
 
     files = [
         ("mesh/eds.yaml", build_endpoints_config(endpoints, REGION)),

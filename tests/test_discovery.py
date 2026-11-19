@@ -1,0 +1,109 @@
+"""discover_endpoints leaves out a task as soon as ECS starts stopping it.
+
+Measured on the demo mesh: ECS took a stopping task out of Cloud Map 2 s after
+marking it to stop and stopped its containers 14 s after. Nothing started a
+pass in between, so eds.yaml dropped the task only as it died, and its callers
+sent to it for the 4 s their next poll took: 219 503s at 200 TPS.
+"""
+import os
+import sys
+
+import pytest
+
+os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
+for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+    os.environ.setdefault(k, "testing")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "xds-transformer"))
+import aws_io  # noqa: E402
+
+CLUSTER = "arn:aws:ecs:us-west-2:123456789012:cluster/mesh"
+
+
+class Pages:
+    def __init__(self, pages):
+        self.pages = pages
+
+    def paginate(self, **kwargs):
+        return self.pages(**kwargs)
+
+
+class FakeCloudMap:
+    """Cloud Map as ECS fills it: one instance per task, its id the task id."""
+
+    def __init__(self, services):
+        self.services = services  # {name: [task id, ...]}
+
+    def get_paginator(self, operation):
+        if operation == "list_services":
+            return Pages(lambda **_: [{"Services": [{"Name": n, "Id": f"srv-{n}"} for n in self.services]}])
+        return Pages(lambda ServiceId: [{"Instances": [
+            {"Id": task_id, "Attributes": {"AWS_INSTANCE_IPV4": f"10.0.0.{i}", "AWS_INSTANCE_PORT": "8080",
+                                           "AVAILABILITY_ZONE": "us-west-2a"}}
+            for i, task_id in enumerate(self.services[ServiceId[len("srv-"):]])]}])
+
+
+class FakeEcs:
+    """DescribeTasks on a dict of task id -> (lastStatus, desiredStatus); ids it doesn't hold come back as failures."""
+
+    def __init__(self, statuses):
+        self.statuses, self.calls = statuses, []
+
+    def describe_tasks(self, cluster, tasks):
+        assert 0 < len(tasks) <= 100, "ECS takes 1 to 100 tasks a call"
+        self.calls.append((cluster, list(tasks)))
+        return {"tasks": [{"taskArn": f"arn:aws:ecs:us-west-2:123456789012:task/mesh/{t}",
+                           "lastStatus": self.statuses[t][0], "desiredStatus": self.statuses[t][1]}
+                          for t in tasks if t in self.statuses],
+                "failures": [{"arn": t, "reason": "MISSING"} for t in tasks if t not in self.statuses]}
+
+
+@pytest.fixture
+def aws(monkeypatch):
+    def install(services, statuses):
+        monkeypatch.setattr(aws_io, "cloudmap", FakeCloudMap(services))
+        monkeypatch.setattr(aws_io, "ecs", FakeEcs(statuses))
+        return aws_io.ecs
+    return install
+
+
+def ips(endpoints, name):
+    return [task["ip"] for task in endpoints[name]]
+
+
+RUNNING = ("RUNNING", "RUNNING")
+
+
+def test_a_task_ecs_is_stopping_is_left_out_while_cloud_map_still_lists_it(aws):
+    ecs = aws({"orders": ["t1", "t2", "t3"]}, {"t1": RUNNING, "t2": RUNNING, "t3": RUNNING})
+    assert ips(aws_io.discover_endpoints("ns", ["orders"], CLUSTER), "orders") == ["10.0.0.0", "10.0.0.1", "10.0.0.2"]
+    ecs.statuses["t3"] = ("DEACTIVATING", "STOPPED")  # still serving, and the event for this starts a pass
+    assert ips(aws_io.discover_endpoints("ns", ["orders"], CLUSTER), "orders") == ["10.0.0.0", "10.0.0.1"]
+    assert {cluster for cluster, _ in ecs.calls} == {CLUSTER}
+
+
+def test_a_new_task_is_published_as_soon_as_cloud_map_lists_it(aws):
+    # ECS lists a task in Cloud Map while ACTIVATING, after all its containers have started, and it answers.
+    aws({"orders": ["t1", "t2"]}, {"t1": RUNNING, "t2": ("ACTIVATING", "RUNNING")})
+    endpoints = aws_io.discover_endpoints("ns", ["orders"], CLUSTER)
+    assert endpoints["orders"] == [{"ip": "10.0.0.0", "port": 8080, "az": "us-west-2a"},
+                                   {"ip": "10.0.0.1", "port": 8080, "az": "us-west-2a"}]
+
+
+def test_a_task_ecs_no_longer_knows_is_left_out(aws):
+    aws({"orders": ["t1", "gone"]}, {"t1": RUNNING})
+    assert ips(aws_io.discover_endpoints("ns", ["orders"], CLUSTER), "orders") == ["10.0.0.0"]
+
+
+def test_every_service_is_checked_in_batches_of_a_hundred(aws):
+    services = {f"svc{s}": [f"s{s}t{t}" for t in range(50)] for s in range(5)}
+    ecs = aws(services, {task_id: RUNNING for ids in services.values() for task_id in ids})
+    endpoints = aws_io.discover_endpoints("ns", sorted(services), CLUSTER)
+    assert all(len(endpoints[name]) == 50 for name in services)
+    assert [len(tasks) for _, tasks in ecs.calls] == [100, 100, 50]
+
+
+def test_with_no_tasks_ecs_is_not_called(aws):
+    ecs = aws({"idle": []}, {})
+    assert aws_io.discover_endpoints("ns", ["idle", "not-in-cloud-map-yet"], CLUSTER) == {
+        "idle": [], "not-in-cloud-map-yet": []}
+    assert ecs.calls == []
