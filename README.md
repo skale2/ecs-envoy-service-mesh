@@ -202,19 +202,11 @@ At scale, against one 40-task service:
 
 Splitting the same load across more generators doesn't change the tail, so the generators aren't what sets it. The busy fleet does: during these tests the median t3 instance peaked at 57% CPU, with up to 26% lost to hypervisor steal. Compute-optimized instances are the lever for a lower p99 at this scale.
 
-## Live Dashboard
+## Live Graph API
 
-`dashboard/` draws the mesh as a live graph: one node per service, load generators and the edge proxy included, and an edge for every pair of services exchanging traffic. Particles flow along each edge at a rate that follows its TPS, and edges turn red when more than 1% of requests fail.
+`GET /graph` returns the mesh as a graph: one node per service, load generators and the edge proxy included, and an edge for every pair of services exchanging traffic. Each edge carries its request and error counts, its p50 and p99, how often its answers came from the caller's own zone, and which side timed it (`measuredBy`), because an Envoy's number and an app's number are not the same measurement. A live view of the mesh polls it every few seconds. The page that draws one is not part of this repository.
 
-Hovering an edge splits its latency into the part the hop itself added and the part the service it called spent answering: its own outbound call, or the delay a load test asked it for. The hop's share is the network plus the proxy in between, Envoy or an NLB. A load generator shows what it was asked to send, and hovering it lists every hop of its path that way.
-
-```bash
-python3 dashboard/serve.py      # then open http://127.0.0.1:8000
-```
-
-It needs only `python3` and `botocore` (installed with `awscurl`). The page polls `GET /graph` every 3 seconds through `serve.py`, which signs each request with your AWS credentials and listens on loopback only.
-
-`GET /graph` reads each task's Envoy stats, from the read-only view of its admin interface on port 9901 (the admin interface itself listens on loopback only), where every sidecar keeps a running count of the requests it has sent to each upstream, and returns those counts per task. The page turns two successive polls into rates. Counts are diffed per task rather than per service, since a counter restarts from zero when its task is replaced. A service behind an NLB has no Envoy to read, so its app keeps the same counts itself and serves them at `/stats`: the instrumentation every service would need if the mesh weren't counting for it.
+`GET /graph` reads each task's Envoy stats, from the read-only view of its admin interface on port 9901 (the admin interface itself listens on loopback only), where every sidecar keeps a running count of the requests it has sent to each upstream, and returns those counts per task. A client turns two successive polls into rates. Counts are diffed per task rather than per service, since a counter restarts from zero when its task is replaced. A service behind an NLB has no Envoy to read, so its app keeps the same counts itself and serves them at `/stats`: the instrumentation every service would need if the mesh weren't counting for it.
 
 ## Architecture
 
@@ -286,7 +278,6 @@ It needs only `python3` and `botocore` (installed with `awscurl`). The page poll
 │   ├── replicas.py                   GET /services/{name}/replicas: requests per replica, from every caller's Envoy
 │   ├── metrics.py                    GET /services/{name}/metrics[/{target}]: Envoy's stats as time series
 │   └── *-template.json               templates synthesized by bin/templates.ts
-├── dashboard/                        live mesh graph: index.html and a loopback signing proxy
 ├── scripts/mesh.sh                   the `mesh` command
 └── sample-services/
     ├── demo/                         Go sample app
