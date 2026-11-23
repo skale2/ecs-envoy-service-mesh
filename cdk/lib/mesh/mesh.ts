@@ -34,6 +34,13 @@ export interface MeshProps {
   /** Ports the edge proxy accepts external traffic on. */
   edgeProxyPorts?: number[];
   /**
+   * A second, smaller pool of hosts for latency measurements: a non-burstable
+   * instance type, empty until a service asks for it. A service's stack
+   * selects it by setting its MeshcapacityProvider parameter to the SSM name
+   * the mesh publishes for it, `/{prefix}-mesh/perfCapacityProvider`.
+   */
+  perfCapacity?: { instanceType: ec2.InstanceType; maxCapacity: number };
+  /**
    * Application images to pull onto each instance at boot.
    *
    * Warming the cache is what keeps image pull off the critical path of
@@ -68,6 +75,8 @@ export class Mesh extends Construct {
   /** What a MeshService needs from this mesh. Also what gets exported. */
   public readonly ref: MeshRef;
   public readonly capacityProvider: ecs.AsgCapacityProvider;
+  /** The latency pool's capacity provider, when `perfCapacity` is set. */
+  public readonly perfCapacityProvider?: ecs.AsgCapacityProvider;
   /** The registry writer, which a service declared in this stack must wait for. */
   public readonly registryWriter: Construct;
   /** Where the hosts' SSM agent writes a command's whole output, under `prefix`. */
@@ -175,6 +184,36 @@ export class Mesh extends Construct {
       enableManagedTerminationProtection: false,
     });
     this.cluster.addAsgCapacityProvider(this.capacityProvider);
+
+    // Burstable hosts share physical cores with other tenants, and the
+    // hypervisor's steal shows up as milliseconds of p99. The latency pool
+    // runs on hosts with dedicated cores, starts empty, and grows only when a
+    // service is placed on it. Its scale-in may only take an empty host:
+    // without termination protection the group picks any host, and managed
+    // draining moves that host's task.
+    if (props.perfCapacity) {
+      const perfLaunchTemplate = new ec2.LaunchTemplate(this, 'PerfLaunchTemplate', {
+        instanceType: props.perfCapacity.instanceType,
+        machineImage: ecs.EcsOptimizedImage.amazonLinux2023(ecs.AmiHardwareType.STANDARD, { cachedInContext: true }),
+        securityGroup: clusterSg,
+        requireImdsv2: true,
+        userData,
+        role: instanceRole,
+      });
+      const perfAsg = new autoscaling.AutoScalingGroup(this, 'PerfAsgCapacity', {
+        vpc,
+        launchTemplate: perfLaunchTemplate,
+        minCapacity: 0,
+        maxCapacity: props.perfCapacity.maxCapacity,
+        newInstancesProtectedFromScaleIn: true,
+        vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      });
+      this.perfCapacityProvider = new ecs.AsgCapacityProvider(this, 'PerfAsgCapacityProvider', {
+        autoScalingGroup: perfAsg,
+        enableManagedTerminationProtection: true,
+      });
+      this.cluster.addAsgCapacityProvider(this.perfCapacityProvider);
+    }
 
     // Task security group (shared by all awsvpc tasks)
     const taskSg = new ec2.SecurityGroup(this, 'TaskSg', {
@@ -342,6 +381,14 @@ export class Mesh extends Construct {
       parameterName: meshRefParameterName(props.prefix, 'endpointServiceName'),
       stringValue: this._edgeProxy.endpointService.vpcEndpointServiceName,
     });
+    // Also not a MeshRef field: a service stack points its
+    // MeshcapacityProvider parameter at this name to run on the latency pool.
+    if (this.perfCapacityProvider) {
+      new ssm.StringParameter(this, 'ParamperfCapacityProvider', {
+        parameterName: meshRefParameterName(props.prefix, 'perfCapacityProvider'),
+        stringValue: this.perfCapacityProvider.capacityProviderName,
+      });
+    }
 
     // The edge proxy needs an NLB listener on every port a service is
     // exposed on. They are declared here rather than discovered from the
