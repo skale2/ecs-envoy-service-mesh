@@ -123,19 +123,24 @@ export class Mesh extends Construct {
       'Allow all intra-VPC traffic',
     );
 
+    // Every host boots the same way. The latency pool's hosts get their own
+    // copy, because joining a capacity provider adds that group's own line.
     const userData = ec2.UserData.forLinux();
-    userData.addCommands('echo ECS_ENABLE_TASK_ENI_TRUNKING=true >> /etc/ecs/ecs.config');
+    const perfUserData = props.perfCapacity ? ec2.UserData.forLinux() : undefined;
+    const addHostCommands = (...commands: string[]) =>
+      [userData, perfUserData].forEach(data => data?.addCommands(...commands));
+    addHostCommands('echo ECS_ENABLE_TASK_ENI_TRUNKING=true >> /etc/ecs/ecs.config');
     // A task starts from the image the host already has, which the boot
     // pre-pull below fetches, instead of asking the registry first (about 10 s
     // per task). The mesh's own images are tagged by content hash, so a cached
     // copy is never stale. A mutable tag is not re-pulled where a host has it
     // cached: the CloudWatch agent's :latest stays at the copy a host pulled when
     // it booted, and a user's own image needs an immutable tag or a digest.
-    userData.addCommands('echo ECS_IMAGE_PULL_BEHAVIOR=prefer-cached >> /etc/ecs/ecs.config');
+    addHostCommands('echo ECS_IMAGE_PULL_BEHAVIOR=prefer-cached >> /etc/ecs/ecs.config');
     // Envoy holds an inotify instance per file it watches, one per service's
     // endpoints, and every sidecar runs as UID 101. Linux's default of 128 per
     // user runs out with a few sidecars on a host, and Envoy aborts.
-    userData.addCommands(
+    addHostCommands(
       'echo fs.inotify.max_user_instances=8192 > /etc/sysctl.d/90-envoy.conf',
       'sysctl -p /etc/sysctl.d/90-envoy.conf',
     );
@@ -191,13 +196,13 @@ export class Mesh extends Construct {
     // service is placed on it. Its scale-in may only take an empty host:
     // without termination protection the group picks any host, and managed
     // draining moves that host's task.
-    if (props.perfCapacity) {
+    if (props.perfCapacity && perfUserData) {
       const perfLaunchTemplate = new ec2.LaunchTemplate(this, 'PerfLaunchTemplate', {
         instanceType: props.perfCapacity.instanceType,
         machineImage: ecs.EcsOptimizedImage.amazonLinux2023(ecs.AmiHardwareType.STANDARD, { cachedInContext: true }),
         securityGroup: clusterSg,
         requireImdsv2: true,
-        userData,
+        userData: perfUserData,
         role: instanceRole,
       });
       const perfAsg = new autoscaling.AutoScalingGroup(this, 'PerfAsgCapacity', {
@@ -278,7 +283,7 @@ export class Mesh extends Construct {
     // Pull the images every task needs while the instance boots, not while
     // someone waits for a service. A failed pull only costs latency later.
     const registry = `${cdk.Stack.of(this).account}.dkr.ecr.${cdk.Stack.of(this).region}.amazonaws.com`;
-    userData.addCommands(
+    addHostCommands(
       'for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done',
       `aws ecr get-login-password --region ${cdk.Stack.of(this).region} | docker login --username AWS --password-stdin ${registry} || true`,
       ...[
