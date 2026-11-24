@@ -38,7 +38,7 @@ class FakeS3:
     exceptions = types.SimpleNamespace(ClientError=ClientError)
 
     def __init__(self):
-        self.objects, self.calls = {}, []
+        self.objects, self.calls, self.refuse = {}, [], set()
 
     def put_object(self, Bucket, Key, Body, ContentType=None):
         self.calls.append(("put", Key))
@@ -56,6 +56,8 @@ class FakeS3:
 
     def get_object(self, Bucket, Key, IfNoneMatch=None):
         self.calls.append(("get", Key))
+        if Key in self.refuse:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
         if Key not in self.objects:
             raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         if IfNoneMatch == f'"{md5(self.objects[Key])}"':
@@ -291,3 +293,25 @@ def test_with_no_manifest_the_four_files_are_fetched_whole_as_before(s3, monkeyp
         del s3.objects[key]  # a transformer from before shards
     assert sorted(proxy.poll()) == ["cds.yaml", "eds.yaml", "lds.yaml", "rds.yaml"]
     assert {n: proxy.file(f"eds/{n}") for n in os.listdir(proxy.dir / "eds")} == split(s3)
+
+
+def test_a_refused_manifest_is_retried_not_taken_for_a_missing_one(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    proxy.poll()
+    s3.refuse.add(f"{XDS}/manifest.json.gz")
+    with pytest.raises(ClientError):
+        proxy.poll()
+    assert s3.ops("get") == [f"{XDS}/manifest.json.gz"]  # no fall back to the four files
+
+
+def test_after_a_fall_back_to_the_four_files_a_manifest_that_is_back_is_installed(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    proxy.poll()
+    saved = {k: v for k, v in s3.objects.items() if k.startswith(XDS)}
+    for key in saved:
+        del s3.objects[key]
+    s3.objects["mesh/cds.yaml"] = b"resources: []\n"  # old files left behind, gone stale
+    proxy.poll()
+    s3.objects.update(saved)  # the same manifest as before
+    assert "cds.yaml" in proxy.poll()
+    assert proxy.file("cds.yaml") != b"resources: []\n"

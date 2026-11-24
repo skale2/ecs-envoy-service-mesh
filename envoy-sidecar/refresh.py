@@ -85,6 +85,9 @@ def refresh():
         followed.update(key=None, body=None)
         key, body = MESH_MANIFEST, get(MESH_MANIFEST)
     if body is MISSING:
+        # Forget the manifest, so that when one is back its shards are
+        # checked against these files, even if it is the same as before.
+        followed.update(key=None, body=None)
         return refresh_files()
     if body is None:
         return []
@@ -168,7 +171,9 @@ def get(key, ours=None):
         code = e.response["Error"]["Code"]
         if code in ("304", "NotModified"):
             return None
-        if code in ("404", "NoSuchKey", "403", "AccessDenied"):
+        # The task role may list the bucket, so a missing key is a 404; a 403
+        # is a real refusal, and is retried rather than taken as "no manifest".
+        if code in ("404", "NoSuchKey"):
             return MISSING
         raise
 
