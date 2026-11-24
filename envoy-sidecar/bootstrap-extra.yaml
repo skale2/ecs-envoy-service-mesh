@@ -1,0 +1,48 @@
+# The stats Envoy keeps: the ones something reads, and the ones the next
+# investigation will. Every other stat is never created, so it costs no
+# memory, never reaches the CloudWatch agent, and is missing from /stats too.
+#
+# Every proxy has a cluster for every service it can call, and Envoy keeps
+# about 80 stats per cluster, so most of a mesh's metrics are pairs of
+# services that never call each other. These patterns keep what graph.py,
+# metrics.py, the dashboards (cdk/lib/mesh/dashboard.ts) and the console read;
+# tests/test_stats.py checks each of those against them. A new metric
+# anywhere has to be added here as well.
+#
+# Envoy matches the stat's whole name before it pulls the tags out of it, so
+# cluster.predict.upstream_rq_5xx, not upstream_rq_xx. The patterns are RE2.
+#
+# entrypoint.sh merges this into every proxy's bootstrap, after admin.yaml.
+stats_config:
+    stats_matcher:
+        inclusion_list:
+            patterns:
+            # Each upstream: requests, errors by class, latency, what is in
+            # flight, failed connects, healthy replicas, zone routing and the
+            # circuit breakers.
+            -   safe_regex:
+                    regex: '^cluster\.[^.]+\.(upstream_rq_(total|time|active|4xx|5xx)|upstream_cx_(active|connect_fail)|membership_healthy|lb_zone_routing_(all_directly|sampled|cross_zone)|circuit_breakers\.default\.(rq|rq_pending|cx)_open)$'
+            # Each upstream, for the next 503 or p99 investigation (p99-lab's
+            # list, 2026-11-24, read through /stats): how connections open and
+            # end (UC: destroy_remote_with_active_rq; UF: connect_fail,
+            # connect_timeout, pending_failure_eject; UH: none_healthy), how long
+            # they live and what they carry, requests completed, waiting and
+            # overflowed (UO), timed out (UT), reset and retried (URX), and the
+            # 503s apart from a balancer's 502s and 504s. /clusters has the hosts.
+            # A counter or histogram reaches CloudWatch only once it has counted
+            # something.
+            -   safe_regex:
+                    regex: '^cluster\.[^.]+\.(upstream_rq_retry[a-z_]*|upstream_cx_destroy[a-z_]*|upstream_cx_(total|close_notify|idle_timeout|connect_timeout|connect_ms|length_ms|none_healthy)|upstream_rq_(503|completed|per_cx|timeout|pending_(total|overflow|failure_eject)|rx_reset|tx_reset))$'
+            # Each upstream, by the caller's zone and the replica's: where the
+            # answers came from, every class (metrics.py sums them all).
+            -   safe_regex:
+                    regex: '^cluster\.[^.]+\.zone\.[^.]+\.[^.]+\.upstream_rq_[1-5]xx$'
+            # The requests this proxy sends and how long they take, what it has
+            # open, its memory, how long it has run (every rate divides by
+            # it), its threads and their event-loop stalls.
+            -   safe_regex:
+                    regex: '^http\.mesh_http\.(downstream_rq_(total|5xx|completed|time|active)|downstream_cx_active)$'
+            -   safe_regex:
+                    regex: '^server\.(memory_allocated|uptime|concurrency|(main_thread|worker_[0-9]+)\.watchdog_miss)$'
+            # How many clusters it holds, which is what its memory follows.
+            -   exact: cluster_manager.active_clusters

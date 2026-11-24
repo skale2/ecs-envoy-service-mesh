@@ -26,7 +26,7 @@ RUN apt-get update && \
 # app's. It needs root only for the iptables rules at startup, through sudo.
 RUN echo 'envoy ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers
 
-COPY admin.yaml /etc/envoy/
+COPY admin.yaml bootstrap-extra.yaml /etc/envoy/
 COPY entrypoint.sh refresh.py /usr/local/bin/
 RUN mkdir -p /etc/envoy/eds && chown -R 101:101 /etc/envoy && \
     chmod +x /usr/local/bin/entrypoint.sh
