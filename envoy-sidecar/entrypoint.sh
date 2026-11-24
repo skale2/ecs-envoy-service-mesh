@@ -108,5 +108,10 @@ EOF
 python3 /usr/local/bin/refresh.py &
 
 # The admin interface and its read-only view are the same for every proxy, so
-# they live in admin.yaml, and Envoy merges that into the bootstrap.
-exec envoy -c "${CONFIG_DIR}/envoy.yaml" --config-yaml "$(cat "${CONFIG_DIR}/admin.yaml")"
+# they live in admin.yaml, and Envoy merges that into the bootstrap. Anything
+# else every proxy's bootstrap needs (a stats inclusion list, say) goes in
+# bootstrap-extra.yaml beside it, under top-level keys of its own, and is
+# merged the same way. The image ships none.
+EXTRA="${CONFIG_DIR}/bootstrap-extra.yaml"
+[ -f "${EXTRA}" ] || EXTRA=/dev/null
+exec envoy -c "${CONFIG_DIR}/envoy.yaml" --config-yaml "$(cat "${CONFIG_DIR}/admin.yaml" "${EXTRA}")"
