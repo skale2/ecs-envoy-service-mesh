@@ -4,10 +4,10 @@ REST entrypoint for the mesh. Services and load tests are each one
 CloudFormation stack, created from templates synthesized at build time; this
 Lambda never runs CDK.
 
-  POST   /services/{name}           {image?, port?, tasks?, proxy?}  create, or update
+  POST   /services/{name}           {image?, port?, tasks?, proxy?, dependsOn?}  create, or update
   GET    /services                  every service and its status
   GET    /services/{name}           404 if there is no such service
-  PATCH  /services/{name}           {tasks}
+  PATCH  /services/{name}           {tasks?, dependsOn?}
   DELETE /services/{name}
   POST   /services/{name}/execute   {command, task?, container?}
 
@@ -23,7 +23,10 @@ sidecar, and a load balancer of the service's own in front), for comparing
 the mesh against the conventional setups. A load
 test runs as the service <target>-load, on as many tasks as its TPS needs,
 until it is deleted. Its delayMs and responseBytes are applied by whichever
-service ends the request's path, in the sample app. `task` on execute is a
+service ends the request's path, in the sample app. `dependsOn` lists the services a
+mesh service calls, so its sidecars get the config for those alone; null, or
+leaving it out, is every service. Changing it touches only the registry row.
+`task` on execute is a
 task ID (the last segment of its ARN) to run the command on, and the response
 names the task that ran it. `container` is "app" (the default) or "envoy": the
 task's container to run it in, as nobody in envoy; a response to a call that
@@ -160,7 +163,43 @@ def _service(item, counts):
     }
     if "reason" in item:
         service["reason"] = item["reason"]["S"]
+    if "dependsOn" in item:
+        service["dependsOn"] = [v["S"] for v in item["dependsOn"]["L"]]
     return service
+
+
+# The most services one service can say it calls.
+MAX_DEPENDS_ON = 50
+
+
+def _depends_on(body):
+    """The body's dependsOn: a sorted list of service names, or None for every
+    service. Only meaningful when "dependsOn" is in the body."""
+    value = body["dependsOn"]
+    if value is None:
+        return None
+    if not (isinstance(value, list) and all(isinstance(v, str) and NAME_RE.match(v) for v in value)):
+        raise BadRequest("dependsOn must be a list of service names, or null for every service")
+    if len(set(value)) > MAX_DEPENDS_ON:
+        raise BadRequest(f"dependsOn can name at most {MAX_DEPENDS_ON} services")
+    return sorted(set(value))
+
+
+def _set_depends_on(name, depends_on):
+    """Write dependsOn to the row alone: no stack update, so no task restarts.
+    The row's change wakes the transformer, which rewrites the service's set."""
+    names = {"#name": "name", "#d": "dependsOn"}
+    if depends_on is None:
+        update, values = "REMOVE #d", {}
+    else:
+        update, values = "SET #d = :d", {":d": {"L": [{"S": v} for v in depends_on]}}
+    try:
+        ddb.update_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}, UpdateExpression=update,
+                        ConditionExpression="attribute_exists(#name)", ExpressionAttributeNames=names,
+                        **({"ExpressionAttributeValues": values} if values else {}))
+    except ddb.exceptions.ConditionalCheckFailedException:
+        return False
+    return True
 
 
 def _status(item, counts):
@@ -235,13 +274,15 @@ def create_service(name, body, by):
     image = NAMED_IMAGES.get(body.get("image") or "demo", body.get("image"))
     port = _int(body, "port", DEFAULT_PORT, 1, 65535)
     tasks = _int(body, "tasks", 1, 1, MAX_TASKS)
+    depends_on = _depends_on(body) if "dependsOn" in body else None
     at = _now()
     try:
         ddb.put_item(
             TableName=REGISTRY_TABLE,
             Item={"name": {"S": name}, "status": {"S": "CREATING"}, "proxy": {"S": proxy},
                   "image": {"S": image}, "tasks": {"N": str(tasks)}, "port": {"N": str(port)},
-                  "requestedAt": {"S": at}, "by": {"S": by}},
+                  "requestedAt": {"S": at}, "by": {"S": by},
+                  **({"dependsOn": {"L": [{"S": v} for v in depends_on]}} if depends_on is not None else {})},
             ConditionExpression="attribute_not_exists(#name)",
             ExpressionAttributeNames={"#name": "name"},
         )
@@ -294,6 +335,12 @@ def update_service(name, body):
         changes["AppPort"] = _int(body, "port", None, 1, 65535)
     if "tasks" in body:
         changes["DesiredCount"] = _int(body, "tasks", None, 1, MAX_TASKS)
+    if "dependsOn" in body:
+        depends_on = _depends_on(body)
+        if not _set_depends_on(name, depends_on):
+            return _resp(409, {"error": f"service '{name}' changed while this request ran; try again"})
+        if not changes:
+            return _resp(200, {"name": name, "dependsOn": depends_on, "status": "UPDATED"})
     return _update_stack(name, row, changes)
 
 
@@ -330,6 +377,13 @@ def scale_service(name, body):
     row = _registry_row(name)
     if not row:
         return _resp(404, {"error": f"service '{name}' is not in the mesh"})
+    if "dependsOn" in body:
+        depends_on = _depends_on(body)
+        tasks = _int(body, "tasks", None, 1, MAX_TASKS) if "tasks" in body else None
+        if not _set_depends_on(name, depends_on):
+            return _resp(404, {"error": f"service '{name}' is not in the mesh"})
+        if tasks is None:
+            return _resp(200, {"name": name, "dependsOn": depends_on, "status": "UPDATED"})
     return _update_stack(name, row, {"DesiredCount": _int(body, "tasks", None, 1, MAX_TASKS)})
 
 

@@ -625,6 +625,38 @@ def test_a_room_s_burst_of_creates_writes_each_row_once(mesh, monkeypatch):
     assert [c[0] for c in mesh.cfn.calls].count("create") == 120
 
 
+# --------------------------------------------------------------------------- dependsOn
+
+def test_depends_on_is_kept_in_the_row_and_changes_without_touching_the_stack(mesh):
+    api("POST", "one", {"dependsOn": ["mx-c", "mx-b", "mx-b"]})
+    assert aws_io.read_registry("registry")["mx-a"]["dependsOn"] == ["mx-b", "mx-c"]
+    ready_service_after_post(mesh)
+    assert api("GET", "one")[1]["dependsOn"] == ["mx-b", "mx-c"]  # the stack's READY leaves it alone
+    calls = len(mesh.cfn.calls)
+    assert api("PATCH", "one", {"dependsOn": ["mx-d"]}) == (200, {"name": "mx-a", "dependsOn": ["mx-d"],
+                                                                  "status": "UPDATED"})
+    assert api("POST", "one", {"dependsOn": None})[0] == 200
+    assert len(mesh.cfn.calls) == calls and "dependsOn" not in api("GET", "one")[1]
+    assert aws_io.read_registry("registry")["mx-a"]["dependsOn"] is None
+
+
+def ready_service_after_post(mesh):
+    stack_says(mesh, "CREATE_IN_PROGRESS")
+    registry_entry_runs(mesh)
+    stack_says(mesh, "CREATE_COMPLETE")
+
+
+@pytest.mark.parametrize("value", ["mx-b", [1], ["Not A Name"], [f"mx-{i}" for i in range(51)]])
+def test_a_bad_depends_on_is_a_400_and_writes_nothing(mesh, value):
+    assert api("POST", "one", {"dependsOn": value})[0] == 400 and row(mesh) is None
+
+
+def test_a_patch_with_a_bad_tasks_writes_no_depends_on(mesh):
+    ready_service(mesh)
+    assert api("PATCH", "one", {"dependsOn": ["mx-b"], "tasks": 0})[0] == 400
+    assert "dependsOn" not in row(mesh)
+
+
 # --------------------------------------------------------------------------- load generators' CPU
 
 @pytest.mark.parametrize("task_tps, each", [(100, 256), (500, 256), (2000, 544), (4000, 992), (20000, 2016)])
