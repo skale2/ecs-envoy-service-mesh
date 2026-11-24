@@ -113,7 +113,9 @@ MIN_PASS_SECONDS = 1.0
 _last_publish = [float("-inf")]
 # The ports the edge proxy's load balancer listens on. A call a service didn't
 # declare reaches the edge only on these, so a service on any other port is in
-# every service's own manifest, declared or not.
+# every service's own manifest, declared or not. Keep this in step with the
+# CDK app's edgeProxyPorts (cdk/lib/mesh/mesh.ts, the edge NLB's listeners);
+# if they drift, some services are scoped less than they could be, no more.
 EDGE_PORTS = {int(p) for p in os.environ.get("EDGE_PORTS", "8080").split(",")}
 
 
