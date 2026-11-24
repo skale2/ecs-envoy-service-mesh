@@ -229,7 +229,7 @@ export class MeshServiceApi extends Construct {
       },
     });
     graph.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['servicediscovery:ListServices', 'servicediscovery:ListInstances'],
+      actions: ['servicediscovery:ListServices', 'servicediscovery:GetNamespace', 'servicediscovery:DiscoverInstances'],
       resources: ['*'],
     }));
     // Which services run without a sidecar, and so report their calls from

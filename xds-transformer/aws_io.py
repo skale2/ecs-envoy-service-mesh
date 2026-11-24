@@ -10,10 +10,10 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 dynamodb = boto3.client("dynamodb")
-# ECS registers and deregisters every task through the same Cloud Map API
-# budget that ListInstances draws on. Adaptive retries slow this client down
-# when Cloud Map throttles, so a busy pass waits instead of failing whole, and
-# leaves room for ECS's own calls.
+# ListServices draws on the Cloud Map API budget ECS registers and deregisters
+# every task with. Adaptive retries slow this client down when Cloud Map
+# throttles, so a busy pass waits instead of failing whole, and leaves room for
+# ECS's own calls.
 cloudmap = boto3.client("servicediscovery", config=Config(retries={"mode": "adaptive", "max_attempts": 8}))
 ecs = boto3.client("ecs")
 s3 = boto3.client("s3")
@@ -21,10 +21,20 @@ s3 = boto3.client("s3")
 # The port the CDK app gives a service when none is set (DEFAULT_APP_PORT).
 DEFAULT_APP_PORT = 8080
 # Cloud Map calls are independent and network-bound, so a few run side by side.
-# More at once is a burst of ListInstances, which is what Cloud Map throttles.
+# More at once is a burst, which is what Cloud Map throttles.
 POOL_SIZE = 8
 # The most tasks one DescribeTasks call takes.
 DESCRIBE_BATCH = 100
+# DiscoverInstances answers at most this many, Cloud Map's limit per service.
+MAX_INSTANCES = 1000
+_namespace_names = {}
+
+
+def namespace_name(namespace_id):
+    """The namespace's name, which DiscoverInstances takes instead of its id. It never changes."""
+    if namespace_id not in _namespace_names:
+        _namespace_names[namespace_id] = cloudmap.get_namespace(Id=namespace_id)["Namespace"]["Name"]
+    return _namespace_names[namespace_id]
 
 
 def read_registry(table):
@@ -42,21 +52,25 @@ def read_registry(table):
 
 
 def discover_endpoints(namespace_id, names, cluster):
-    """{service: [{"ip", "port", "az"}, ...]}: the tasks ECS registers in Cloud Map, less those it is stopping."""
-    ids = {}
-    namespace = [{"Name": "NAMESPACE_ID", "Values": [namespace_id]}]
-    for service in paginate(cloudmap, "list_services", "Services", Filters=namespace):
-        ids[service["Name"]] = service["Id"]
+    """{service: [{"ip", "port", "az"}, ...]}: the tasks ECS registers in Cloud Map, less those it is stopping.
+
+    The tasks come from DiscoverInstances, Cloud Map's lookup API, which has a
+    far larger request budget than ListInstances and doesn't share it with
+    the calls ECS registers and deregisters tasks with."""
+    namespace = namespace_name(namespace_id)
+    created = {service["Name"] for service in paginate(
+        cloudmap, "list_services", "Services", Filters=[{"Name": "NAMESPACE_ID", "Values": [namespace_id]}])}
 
     def tasks_of(name):
         tasks = []
-        if name not in ids:  # registered, but ECS hasn't created it in Cloud Map yet
+        if name not in created:  # registered, but ECS hasn't created it in Cloud Map yet
             return tasks
-        instances = paginate(cloudmap, "list_instances", "Instances", ServiceId=ids[name])
+        instances = cloudmap.discover_instances(NamespaceName=namespace, ServiceName=name, HealthStatus="ALL",
+                                                MaxResults=MAX_INSTANCES)["Instances"]
         for instance in instances:
             attributes = instance.get("Attributes", {})
             if attributes.get("AWS_INSTANCE_IPV4"):
-                tasks.append((instance["Id"], {
+                tasks.append((instance["InstanceId"], {
                     "ip": attributes["AWS_INSTANCE_IPV4"],
                     "port": int(attributes.get("AWS_INSTANCE_PORT", DEFAULT_APP_PORT)),
                     "az": attributes.get("AVAILABILITY_ZONE", "unknown"),

@@ -38,10 +38,17 @@ class FakeCloudMap:
     def get_paginator(self, operation):
         if operation == "list_services":
             return Pages(lambda **_: [{"Services": [{"Name": n, "Id": f"srv-{n}"} for n in self.services]}])
-        return Pages(lambda ServiceId: [{"Instances": [
-            {"Id": task_id, "Attributes": {"AWS_INSTANCE_IPV4": f"10.0.0.{i}", "AWS_INSTANCE_PORT": "8080",
-                                           "AVAILABILITY_ZONE": "us-west-2a"}}
-            for i, task_id in enumerate(self.services[ServiceId[len("srv-"):]])]}])
+        raise AssertionError(f"tasks come from DiscoverInstances, not {operation}")
+
+    def get_namespace(self, Id):
+        return {"Namespace": {"Id": Id, "Name": "demo.mesh"}}
+
+    def discover_instances(self, NamespaceName, ServiceName, HealthStatus, MaxResults):
+        assert NamespaceName == "demo.mesh" and HealthStatus == "ALL"
+        return {"Instances": [
+            {"InstanceId": task_id, "Attributes": {"AWS_INSTANCE_IPV4": f"10.0.0.{i}", "AWS_INSTANCE_PORT": "8080",
+                                                   "AVAILABILITY_ZONE": "us-west-2a"}}
+            for i, task_id in enumerate(self.services[ServiceName])]}
 
 
 class FakeEcs:
@@ -69,6 +76,7 @@ class FakeEcs:
 def aws(monkeypatch):
     def install(services, statuses):
         monkeypatch.setattr(aws_io, "cloudmap", FakeCloudMap(services))
+        monkeypatch.setattr(aws_io, "_namespace_names", {})
         monkeypatch.setattr(aws_io, "ecs", FakeEcs(statuses))
         return aws_io.ecs
     return install

@@ -140,28 +140,48 @@ def test_the_last_graph_s_counters_stand_in_for_reading_every_task(monkeypatch):
     assert replicas._viewer_ips("envoy-b") == ["10.0.0.1", "10.0.0.2"]
 
 
+class FakeSd:
+    """Cloud Map's lookup API, as graph calls it."""
+
+    def __init__(self, ips, calls, during=None):
+        self.ips, self.calls, self.during = ips, calls, during
+
+    def get_namespace(self, Id):
+        self.calls.append("get_namespace")
+        return {"Namespace": {"Name": "demo.mesh"}}
+
+    def discover_instances(self, NamespaceName, ServiceName, HealthStatus, MaxResults):
+        assert NamespaceName == "demo.mesh" and HealthStatus == "ALL"
+        self.calls.append("discover_instances")
+        if self.during:
+            self.during()
+        ip = self.ips.get(ServiceName)
+        return {"Instances": [{"InstanceId": "t", "Attributes": {"AWS_INSTANCE_IPV4": ip}}] if ip else []}
+
+
 def test_back_to_back_replicas_requests_list_cloud_map_once(monkeypatch):
     graph, calls, now = _graph(monkeypatch), [], [1000.0]
     services = [{"Name": "edge-proxy", "Id": "srv-edge"}, {"Name": "envoy-b", "Id": "srv-b"}]
-    ips = {"srv-edge": "10.0.0.1", "srv-b": "10.0.0.2"}
 
     def paginate(operation, key, **kwargs):
         calls.append(operation)
-        if operation == "list_services":
-            return iter(services)
-        return iter([{"Attributes": {"AWS_INSTANCE_IPV4": ips[kwargs["ServiceId"]]}}])
+        assert operation == "list_services"
+        return iter(services)
 
     monkeypatch.setattr(graph.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(graph, "_paginate", paginate)
+    monkeypatch.setattr(graph, "_namespace_name", None)
+    monkeypatch.setattr(graph, "sd", FakeSd({"edge-proxy": "10.0.0.1", "envoy-b": "10.0.0.2"}, calls))
     monkeypatch.setattr(graph, "_stats", lambda ip: {})
     monkeypatch.setattr(replicas.ddb, "get_item", lambda **kw: {"Item": {"name": {"S": "envoy-b"}}})
     monkeypatch.setattr(replicas, "_clusters", lambda ip: CLUSTERS)
     request = {"pathParameters": {"name": "envoy-b"}}
     assert [replicas.handler(request, None)["statusCode"] for _ in range(2)] == [200, 200]
-    assert calls.count("list_services") == 1 and calls.count("list_instances") == 2
+    assert calls.count("list_services") == 1 and calls.count("discover_instances") == 2
     now[0] += graph.TASKS_TTL + 1
     replicas.handler(request, None)
-    assert calls.count("list_services") == 2 and calls.count("list_instances") == 4
+    assert calls.count("list_services") == 2 and calls.count("discover_instances") == 4
+    assert calls.count("get_namespace") == 1  # the name never changes
 
 
 def test_cloud_map_is_listed_a_few_services_at_a_time(monkeypatch):
@@ -170,17 +190,16 @@ def test_cloud_map_is_listed_a_few_services_at_a_time(monkeypatch):
     graph, lock, live, peak = _graph(monkeypatch), threading.Lock(), [0], [0]
     services = [{"Name": f"svc-{i}", "Id": f"srv-{i}"} for i in range(40)]
 
-    def paginate(operation, key, **kwargs):
-        if operation == "list_services":
-            return iter(services)
+    def lookup():
         with lock:
             live[0] += 1
             peak[0] = max(peak[0], live[0])
         time.sleep(0.01)
         with lock:
             live[0] -= 1
-        return iter([])
 
-    monkeypatch.setattr(graph, "_paginate", paginate)
+    monkeypatch.setattr(graph, "_paginate", lambda operation, key, **kwargs: iter(services))
+    monkeypatch.setattr(graph, "_namespace_name", None)
+    monkeypatch.setattr(graph, "sd", FakeSd({}, [], during=lookup))
     graph._list_tasks()
     assert 1 < peak[0] <= 8

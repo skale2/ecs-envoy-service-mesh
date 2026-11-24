@@ -38,7 +38,7 @@ The edge proxy receives external traffic via the NLB without iptables intercepti
 Principle of least privilege is applied to:
 
 - **Envoy task role**: S3 read-only access (xDS configs), SSM for ECS Exec debugging, CloudWatch for metrics
-- **Transformer Lambda role**: Cloud Map `ListServices` and `ListInstances` (which IAM cannot scope to a namespace, so the function filters by namespace ID), S3 read/write to the xDS bucket, read-only on the service registry table, and ECS `DescribeTasks`, limited by the `ecs:cluster` condition to the mesh's cluster, to leave out the tasks ECS is stopping. The transformer never writes the registry; it only renders it.
+- **Transformer Lambda role**: Cloud Map `ListServices`, `GetNamespace` and `DiscoverInstances` (which IAM cannot scope to a namespace, so the function filters by namespace), S3 read/write to the xDS bucket, read-only on the service registry table, and ECS `DescribeTasks`, limited by the `ecs:cluster` condition to the mesh's cluster, to leave out the tasks ECS is stopping. The transformer never writes the registry; it only renders it.
 - **Service API Lambda role**: read-only on the service registry table (each service's own stack writes its row, through the mesh's custom-resource provider), read-only on the xDS bucket (it only needs the CloudFormation templates), CloudFormation create/update/delete scoped to `mesh-svc-*` and `mesh-load-*` stacks, the permissions those templates' resources need, and `s3:GetObject` on the command output bucket's `commands/` prefix, to return a command's whole output. The split matters: services own their registry rows and the transformer owns the generated config, so neither can corrupt the other's state.
 - **ECS execution role**: Standard `AmazonECSTaskExecutionRolePolicy` for image pull and log creation
 - **ECS host role**: the ECS and SSM managed policies, plus `s3:PutObject` and `s3:PutObjectAcl` on the command output bucket's `commands/` prefix, where the SSM agent writes a Run Command's output (it uploads with the `bucket-owner-full-control` ACL)
@@ -86,7 +86,7 @@ Principle of least privilege is applied to:
 
 ### IAM
 - Task roles follow least-privilege (read-only S3 access, scoped managed policies)
-- Service Discovery: `ListServices` and `ListInstances` require `resources: ["*"]` (AWS IAM rejects any resource-level scoping for these actions — confirmed by deployment failure). Scoping is enforced at the application layer via the `CLOUDMAP_NAMESPACE_ID` filter. Only 2 actions are granted (unused `DiscoverInstances` and `ListNamespaces` were removed).
+- Service Discovery: `ListServices` and `DiscoverInstances` take `resources: ["*"]` (IAM has no resource-level scoping for them). Scoping is enforced at the application layer: `ListServices` filters on `CLOUDMAP_NAMESPACE_ID`, and `DiscoverInstances` names the namespace. `GetNamespace` reads that namespace's name once. Tasks are read with `DiscoverInstances`, Cloud Map's lookup API, rather than `ListInstances`, whose request budget ECS also uses to register tasks.
 - Managed policies used only where appropriate (SSM, CloudWatch, ECS execution)
 
 ### AWS Lambda

@@ -179,11 +179,12 @@ export class MeshControlPlane extends Construct {
 
     this.xdsBucket.grantReadWrite(transformerFn);
     this.registryTable.grantReadData(transformerFn);
-    // ListServices and ListInstances do not support resource-level IAM scoping —
-    // they require 'resources: ["*"]'. The Lambda itself filters by namespace ID.
+    // ListServices and DiscoverInstances do not support resource-level IAM
+    // scoping, so they take 'resources: ["*"]'. The Lambda itself filters by
+    // namespace.
     transformerFn.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
-      actions: ['servicediscovery:ListServices', 'servicediscovery:ListInstances'],
+      actions: ['servicediscovery:ListServices', 'servicediscovery:GetNamespace', 'servicediscovery:DiscoverInstances'],
       resources: ['*'],
     }));
     // To leave out the tasks ECS is stopping. Only this cluster's tasks.

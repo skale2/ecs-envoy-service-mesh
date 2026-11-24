@@ -67,13 +67,13 @@ _COUNTER = {
     "lb_zone_routing_cross_zone": "offZone",
 }
 
-# Cloud Map throttles ListInstances, and every caller of /graph and of
-# /replicas shares its budget, so throttled calls back off and retry.
+# Cloud Map throttles, and every caller of /graph and of /replicas shares
+# its budget, so throttled calls back off and retry.
 sd = boto3.client("servicediscovery", config=Config(retries={"mode": "adaptive", "max_attempts": 8}))
 ddb = boto3.client("dynamodb")
 pool = ThreadPoolExecutor(max_workers=64)
-# Cloud Map gets a few calls at a time: a burst of one ListInstances per
-# service is what it throttles.
+# Cloud Map gets a few calls at a time: a burst of one lookup per service
+# is what it throttles.
 cloud_map = ThreadPoolExecutor(max_workers=8)
 
 
@@ -112,10 +112,19 @@ def recent_counters():
     return _counters_seen if time.monotonic() - _counters_at <= TASKS_TTL else None
 
 
+_namespace_name = None
+
+
 def _list_tasks():
+    """DiscoverInstances, Cloud Map's lookup API: its budget is far larger than
+    ListInstances', and ECS doesn't register tasks out of it."""
+    global _namespace_name
+    if _namespace_name is None:
+        _namespace_name = sd.get_namespace(Id=NAMESPACE_ID)["Namespace"]["Name"]
     services = list(_paginate("list_services", "Services",
                               Filters=[{"Name": "NAMESPACE_ID", "Values": [NAMESPACE_ID]}]))
-    instances = cloud_map.map(lambda s: list(_paginate("list_instances", "Instances", ServiceId=s["Id"])),
+    instances = cloud_map.map(lambda s: sd.discover_instances(NamespaceName=_namespace_name, ServiceName=s["Name"],
+                                                              HealthStatus="ALL", MaxResults=1000)["Instances"],
                               services)
     return [
         (service["Name"], inst["Attributes"]["AWS_INSTANCE_IPV4"])
