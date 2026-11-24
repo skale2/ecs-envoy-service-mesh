@@ -170,12 +170,17 @@ def _service(item, counts):
 
 # The most services one service can say it calls.
 MAX_DEPENDS_ON = 50
+# Clusters of Envoy's own: the zone-aware local cluster, and what leaves the mesh.
+ENVOY_NAMES = ("local", "passthrough")
 
 
-def _depends_on(body):
+def _depends_on(body, proxy):
     """The body's dependsOn: a sorted list of service names, or None for every
-    service. Only meaningful when "dependsOn" is in the body."""
+    service. Only meaningful when "dependsOn" is in the body. Only a mesh
+    service has a sidecar for it to scope."""
     value = body["dependsOn"]
+    if proxy != "envoy":
+        raise BadRequest(f"dependsOn is for mesh services: a service with proxy {proxy} has no sidecar to scope")
     if value is None:
         return None
     if not (isinstance(value, list) and all(isinstance(v, str) and NAME_RE.match(v) for v in value)):
@@ -268,13 +273,15 @@ def create_service(name, body, by):
         raise BadRequest("names ending in -load are reserved for load tests")
     if name == "edge-proxy":
         raise BadRequest("edge-proxy is the mesh's own edge proxy")
+    if name in ENVOY_NAMES:
+        raise BadRequest(f"{name} is the name of a cluster every Envoy in the mesh has")
     proxy = body.get("proxy") or "envoy"
     if proxy not in PROXIES:
         raise BadRequest(f"proxy must be one of {', '.join(PROXIES)}")
     image = NAMED_IMAGES.get(body.get("image") or "demo", body.get("image"))
     port = _int(body, "port", DEFAULT_PORT, 1, 65535)
     tasks = _int(body, "tasks", 1, 1, MAX_TASKS)
-    depends_on = _depends_on(body) if "dependsOn" in body else None
+    depends_on = _depends_on(body, proxy) if "dependsOn" in body else None
     at = _now()
     try:
         ddb.put_item(
@@ -335,13 +342,22 @@ def update_service(name, body):
         changes["AppPort"] = _int(body, "port", None, 1, 65535)
     if "tasks" in body:
         changes["DesiredCount"] = _int(body, "tasks", None, 1, MAX_TASKS)
-    if "dependsOn" in body:
-        depends_on = _depends_on(body)
-        if not _set_depends_on(name, depends_on):
-            return _resp(409, {"error": f"service '{name}' changed while this request ran; try again"})
-        if not changes:
-            return _resp(200, {"name": name, "dependsOn": depends_on, "status": "UPDATED"})
-    return _update_stack(name, row, changes)
+    if "dependsOn" not in body:
+        return _update_stack(name, row, changes)
+    return _with_depends_on(name, row, _depends_on(body, _proxy(row)), changes)
+
+
+def _with_depends_on(name, row, depends_on, changes):
+    """Change the stack, if asked, and then dependsOn, so a request that is
+    refused leaves dependsOn as it was."""
+    if changes:
+        resp = _update_stack(name, row, changes)
+        if resp["statusCode"] in (200, 202):
+            _set_depends_on(name, depends_on)
+        return resp
+    if not _set_depends_on(name, depends_on):
+        return _resp(404, {"error": f"service '{name}' is not in the mesh"})
+    return _resp(200, {"name": name, "dependsOn": depends_on, "status": "UPDATED"})
 
 
 def get_service(name):
@@ -378,12 +394,8 @@ def scale_service(name, body):
     if not row:
         return _resp(404, {"error": f"service '{name}' is not in the mesh"})
     if "dependsOn" in body:
-        depends_on = _depends_on(body)
-        tasks = _int(body, "tasks", None, 1, MAX_TASKS) if "tasks" in body else None
-        if not _set_depends_on(name, depends_on):
-            return _resp(404, {"error": f"service '{name}' is not in the mesh"})
-        if tasks is None:
-            return _resp(200, {"name": name, "dependsOn": depends_on, "status": "UPDATED"})
+        changes = {"DesiredCount": _int(body, "tasks", None, 1, MAX_TASKS)} if "tasks" in body else {}
+        return _with_depends_on(name, row, _depends_on(body, _proxy(row)), changes)
     return _update_stack(name, row, {"DesiredCount": _int(body, "tasks", None, 1, MAX_TASKS)})
 
 

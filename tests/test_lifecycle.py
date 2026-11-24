@@ -657,6 +657,24 @@ def test_a_patch_with_a_bad_tasks_writes_no_depends_on(mesh):
     assert "dependsOn" not in row(mesh)
 
 
+def test_a_refused_change_leaves_depends_on_as_it_was(mesh):
+    api("POST", "one")  # still CREATING, so a stack change is refused
+    for method in ("PATCH", "POST"):
+        assert api(method, "one", {"tasks": 3, "dependsOn": ["mx-b"]})[0] == 409
+    assert "dependsOn" not in row(mesh)
+
+
+def test_depends_on_is_refused_for_a_service_with_no_sidecar(mesh):
+    assert api("POST", "one", {"proxy": "nlb", "dependsOn": ["mx-b"]})[0] == 400 and row(mesh) is None
+    nlb_ready(mesh)
+    assert api("PATCH", "one", {"dependsOn": ["mx-b"]})[0] == 400 and "dependsOn" not in row(mesh)
+
+
+@pytest.mark.parametrize("name", ["local", "passthrough"])
+def test_envoy_s_own_cluster_names_are_refused(mesh, name):
+    assert api("POST", "one", name=name)[0] == 400
+
+
 # --------------------------------------------------------------------------- load generators' CPU
 
 @pytest.mark.parametrize("task_tps, each", [(100, 256), (500, 256), (2000, 544), (4000, 992), (20000, 2016)])
