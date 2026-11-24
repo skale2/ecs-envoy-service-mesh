@@ -340,3 +340,45 @@ def test_a_listing_waits_for_the_envoy_container(ecs, ssm):
     ecs.tasks[SECOND]["containers"][0]["runtimeId"] = None
     resp = handler.execute_command("envoy-b", "iptables -S", SECOND)
     assert resp["statusCode"] == 409 and "envoy" in resp["body"]
+
+
+def test_a_named_container_runs_the_command_there_and_says_so(ecs, ssm):
+    body = json.loads(handler.execute_command("envoy-b", "hostname", SECOND, "envoy")["body"])
+    assert body["container"] == "envoy" and body["task"]["id"] == SECOND
+    # As nobody, never envoy's own user (a sudoer, in a container with NET_ADMIN).
+    assert ssm.calls["send"][0]["Parameters"]["commands"] == ["docker exec -u 65534:65534 556b6 sh -c 'hostname'"]
+
+
+def test_without_a_container_the_call_and_its_answer_are_as_before(ecs, ssm):
+    body = json.loads(handler.execute_command("envoy-b", "hostname", SECOND)["body"])
+    assert "container" not in body
+    assert ssm.calls["send"][0]["Parameters"]["commands"] == ["docker exec a7286 sh -c 'hostname'"]
+    body = json.loads(handler.execute_command("envoy-b", "hostname", SECOND, "app")["body"])
+    assert body["container"] == "app" and ssm.calls["send"][1]["Parameters"]["commands"] == ["docker exec a7286 sh -c 'hostname'"]
+
+
+def test_an_iptables_listing_runs_in_envoy_as_root_whichever_container_is_named(ecs, ssm):
+    body = json.loads(handler.execute_command("envoy-b", "iptables -t nat -S", SECOND, "app")["body"])
+    assert body["container"] == "envoy"
+    assert ssm.calls["send"][0]["Parameters"]["commands"] == ["docker exec -u 0 556b6 iptables -t nat -S"]
+
+
+@pytest.mark.parametrize("container", ["cw-agent", "", "APP", 42, ["envoy"]])
+def test_a_container_that_is_not_app_or_envoy_is_a_400_naming_both(ecs, ssm, container):
+    with pytest.raises(handler.BadRequest, match="container must be one of: app, envoy"):
+        handler.execute_command("envoy-b", "hostname", SECOND, container)
+    assert ssm.calls["send"] == []
+
+
+def test_a_container_the_task_does_not_have_is_a_400_naming_the_ones_it_has(ecs, ssm):
+    ecs.tasks[SECOND]["containers"] = [{"name": "app", "runtimeId": "a7286"}, {"name": "cw-agent", "runtimeId": "c1"}]
+    resp = handler.execute_command("envoy-b", "hostname", SECOND, "envoy")
+    assert resp["statusCode"] == 400
+    assert json.loads(resp["body"])["error"] == "service 'envoy-b' has no envoy container; its tasks have: app"
+    assert ssm.calls["send"] == []
+
+
+def test_a_named_container_that_is_not_ready_is_a_409(ecs, ssm):
+    ecs.tasks[SECOND]["containers"][0]["runtimeId"] = None
+    resp = handler.execute_command("envoy-b", "hostname", SECOND, "envoy")
+    assert resp["statusCode"] == 409 and "envoy container not ready yet" in resp["body"]

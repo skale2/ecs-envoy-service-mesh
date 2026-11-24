@@ -9,7 +9,7 @@ Lambda never runs CDK.
   GET    /services/{name}           404 if there is no such service
   PATCH  /services/{name}           {tasks}
   DELETE /services/{name}
-  POST   /services/{name}/execute   {command, task?}
+  POST   /services/{name}/execute   {command, task?, container?}
 
   POST   /load/{target}             {tps, delayMs?, responseBytes?, requestBytes?, path?}
   GET    /load                      every test and its settings
@@ -25,7 +25,9 @@ test runs as the service <target>-load, on as many tasks as its TPS needs,
 until it is deleted. Its delayMs and responseBytes are applied by whichever
 service ends the request's path, in the sample app. `task` on execute is a
 task ID (the last segment of its ARN) to run the command on, and the response
-names the task that ran it.
+names the task that ran it. `container` is "app" (the default) or "envoy": the
+task's container to run it in, as nobody in envoy; a response to a call that
+names one says which container ran it.
 
 A service's row in the registry table carries its status. POST writes it,
 CREATING, before it starts the stack; the stack's registry entry
@@ -485,6 +487,17 @@ def _envoy(task):
     return next((c for c in task["containers"] if c["name"] == "envoy"), {})
 
 
+# The containers of a task a command may run in. The third, cw-agent, has no shell.
+EXEC_CONTAINERS = ("app", "envoy")
+# Who a command runs as in the envoy container: nobody. Its default user, envoy
+# (101), may sudo, and the container has NET_ADMIN.
+ENVOY_EXEC_USER = "65534:65534"
+
+
+def _container(task, name):
+    return next((c for c in task["containers"] if c["name"] == name), {})
+
+
 def _pick_task(name, task_id):
     """(task, None) for the task to run on, or (None, a 404 response).
 
@@ -518,28 +531,34 @@ def _task_summary(task):
             "az": task.get("availabilityZone")}
 
 
-def execute_command(name, cmd, task_id=None):
-    """Run a shell command in a service's app container.
+def execute_command(name, cmd, task_id=None, container=None):
+    """Run a shell command in a service's app container, or the one named.
 
     On the EC2 launch type a container's runtimeId is its Docker container ID
     on the host, and the host runs the SSM agent. So: find the task's host and
     the app container's ID, then `docker exec` there through SSM SendCommand.
     A caller that names a task gets that task every time; the response says
     which task ran the command either way. An iptables listing runs in the
-    task's envoy container instead (see _iptables).
+    task's envoy container, as root, whichever container is named (see _iptables).
     """
     if not cmd:
         raise BadRequest("command is required")
+    if container is not None and container not in EXEC_CONTAINERS:
+        raise BadRequest(f"container must be one of: {', '.join(EXEC_CONTAINERS)}")
     listing = _iptables(cmd)
+    where = "envoy" if listing else container or "app"
 
     for attempt in (1, 2):
         task, error = _pick_task(name, task_id)
         if error:
             return error
-        container = "envoy" if listing else "app"
-        if not (_envoy(task) if listing else _app(task)).get("runtimeId"):
-            return _resp(409, {"error": f"{container} container not ready yet"})
-        inv = _run(task, cmd, listing)
+        present = [c["name"] for c in task["containers"] if c["name"] in EXEC_CONTAINERS]
+        if where not in present:
+            return _resp(400, {"error": f"service '{name}' has no {where} container; "
+                                        f"its tasks have: {', '.join(present)}"})
+        if not _container(task, where).get("runtimeId"):
+            return _resp(409, {"error": f"{where} container not ready yet"})
+        inv = _run(task, cmd, listing, where)
         # A cached task can be gone by now: try once more with fresh lookups,
         # or for a pinned task, say it has stopped.
         if inv is None and attempt == 1 and task_id is None:
@@ -555,6 +574,7 @@ def execute_command(name, cmd, task_id=None):
         "stdout": _fit(_stdout(inv)),
         "stderr": inv.get("StandardErrorContent", ""),
         "task": _task_summary(task),
+        **({"container": where} if container else {}),
     })
 
 
@@ -613,7 +633,7 @@ DOCKER_GONE = re.compile(r"^Error response from daemon: (No such container|[Cc]o
 POLL_SECONDS = (0.45, 0.15, 0.15, 0.15, 0.15, 0.2, 0.2, 0.2, 0.2, 0.3, 0.5)
 
 
-def _run(task, cmd, listing=None):
+def _run(task, cmd, listing=None, container="app"):
     """The command's invocation, as far as it got in the time there is, or None
     if the task's container or host is gone (and the cached lookups with it)."""
     try:
@@ -626,7 +646,8 @@ def _run(task, cmd, listing=None):
             # The command goes to `sh -c` inside the container as one argument, so
             # pipes and quoting behave as they would in a local shell.
             quoted = "'" + cmd.replace("'", "'\\''") + "'"
-            line = f"docker exec {_app(task)['runtimeId']} sh -c {quoted}"
+            user = f"-u {ENVOY_EXEC_USER} " if container == "envoy" else ""
+            line = f"docker exec {user}{_container(task, container)['runtimeId']} sh -c {quoted}"
         command_id = ssm.send_command(
             InstanceIds=[instance_id],
             DocumentName="AWS-RunShellScript",
@@ -1006,7 +1027,8 @@ ROUTES = {
     ("GET", "/services/{name}"): lambda p, b, by: get_service(p["name"]),
     ("PATCH", "/services/{name}"): lambda p, b, by: scale_service(p["name"], b),
     ("DELETE", "/services/{name}"): lambda p, b, by: delete_service(p["name"]),
-    ("POST", "/services/{name}/execute"): lambda p, b, by: execute_command(p["name"], b.get("command"), b.get("task")),
+    ("POST", "/services/{name}/execute"): lambda p, b, by: execute_command(
+        p["name"], b.get("command"), b.get("task"), b.get("container")),
     ("POST", "/load/{target}"): lambda p, b, by: create_load(p["target"], b),
     ("GET", "/load"): lambda p, b, by: list_loads(),
     ("GET", "/load/{target}"): lambda p, b, by: get_load(p["target"]),
