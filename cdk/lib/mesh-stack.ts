@@ -65,6 +65,9 @@ export class ServiceMeshStack extends cdk.Stack {
       instanceType: new ec2.InstanceType('c7i.xlarge'),
       minCapacity: 50,
       maxCapacity: 230,
+      // Keeps ~15% of the hosts empty, so a create doesn't wait for a host to
+      // launch, which takes minutes when the fleet is full.
+      targetCapacityPercent: 85,
       // The latency probes run here, each task alone on a host: one task
       // reserves 4,096 CPU units, a whole c7i.xlarge. The demo chains share
       // hosts, 7 sidecar tasks or 16 app-only tasks to one. 40 leaves room

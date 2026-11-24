@@ -31,6 +31,13 @@ export interface MeshProps {
   minCapacity?: number;
   /** Maximum number of EC2 instances in the ASG. */
   maxCapacity?: number;
+  /**
+   * How full managed scaling keeps the hosts, in percent of what the tasks
+   * reserve. Below 100 keeps that share of hosts empty, so a new service
+   * starts on a host that is already up instead of waiting minutes for one
+   * to launch. Default 100.
+   */
+  targetCapacityPercent?: number;
   /** Ports the edge proxy accepts external traffic on. */
   edgeProxyPorts?: number[];
   /**
@@ -188,9 +195,13 @@ export class Mesh extends Construct {
     // Scale-in may only take a host with no tasks on it: without termination
     // protection the group picks hosts by zone balance and age, and managed
     // draining moves every task on the host it picked.
+    // A host registers with ECS ~40 s after it launches, so after a minute it
+    // counts towards the next scaling decision, rather than after the default five.
     this.capacityProvider = new ecs.AsgCapacityProvider(this, 'AsgCapacityProvider', {
       autoScalingGroup: asg,
       enableManagedTerminationProtection: true,
+      targetCapacityPercent: props.targetCapacityPercent,
+      instanceWarmupPeriod: 60,
     });
     this.cluster.addAsgCapacityProvider(this.capacityProvider);
 
