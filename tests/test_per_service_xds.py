@@ -93,9 +93,10 @@ TASKS = {"a": [task("10.0.0.1")], "b": [task("10.0.0.2")], "c": [task("10.0.0.3"
 MESH = {"a": service(), "b": service(), "c": service()}
 
 
-def run(monkeypatch, s3, services=MESH, tasks=TASKS):
+def run(monkeypatch, s3, services=MESH, tasks=TASKS, generators=()):
     monkeypatch.setattr(transformer.aws_io, "discover_endpoints",
                         lambda ns, names, cluster: {n: tasks.get(n, []) for n in names})
+    monkeypatch.setattr(transformer.aws_io, "namespace_names", lambda ns: sorted(services) + list(generators))
     s3.calls.clear()
     transformer.generate_and_upload(services)
 
@@ -152,6 +153,12 @@ def test_a_load_balanced_service_has_a_cluster_and_no_endpoints(s3, monkeypatch)
     run(monkeypatch, s3, {**MESH, "lb": service(proxy="nlb", address="lb.example")})
     assert s3.manifest()["services"]["lb"][0] is None and f"services/lb/cluster.yaml" in shards(s3)
     assert "services/lb/eds.yaml" not in shards(s3)
+
+
+def test_a_load_generator_follows_a_manifest_of_its_target_alone(s3, monkeypatch):
+    run(monkeypatch, s3, generators=["b-load", "gone-load"])
+    assert sorted(s3.manifest(f"{XDS}/manifests/b-load.json.gz")["services"]) == ["b"]
+    assert s3.manifest()["scoped"] == ["b-load"] and f"{XDS}/manifests/gone-load.json.gz" not in s3.objects
 
 
 def test_the_registry_row_s_depends_on_is_read():

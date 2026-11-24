@@ -137,6 +137,11 @@ def publish_shards(services, names, endpoints, balanced):
 
     scoped = {name: set(s["dependsOn"]) | {name} for name, s in services.items()
               if s.get("dependsOn") is not None and s["proxy"] == "envoy"}
+    # A load generator, <target>-load, calls its target and nothing else, so
+    # only the edge proxy and services that say nothing read every shard.
+    for name in aws_io.namespace_names(NAMESPACE_ID):
+        if name.endswith("-load") and name[:-len("-load")] in names:
+            scoped[name] = {name[:-len("-load")]}
     manifests = {f"{XDS}/manifests/{name}.json.gz": aws_io.pack(
         {"base": base, "services": {n: v for n, v in versions.items() if n in scope}})
         for name, scope in sorted(scoped.items())}

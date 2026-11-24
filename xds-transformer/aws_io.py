@@ -90,6 +90,12 @@ def discover_endpoints(namespace_id, names, cluster):
     return {name: [task for task_id, task in tasks if task_id in serving] for name, tasks in found.items()}
 
 
+def namespace_names(namespace_id):
+    """Every service Cloud Map has in the namespace, load generators included."""
+    namespace = [{"Name": "NAMESPACE_ID", "Values": [namespace_id]}]
+    return [s["Name"] for s in paginate(cloudmap, "list_services", "Services", Filters=namespace)]
+
+
 def tasks_not_stopping(cluster, task_ids):
     """The ids, of those given, of the tasks ECS isn't stopping.
 
