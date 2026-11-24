@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import botocore.session
 import yaml
@@ -97,9 +98,20 @@ def refresh():
     return written
 
 
+# Shards are fetched a few at a time: a new proxy in a big mesh needs hundreds.
+FETCH_THREADS = 8
+
+
 def install_manifest(manifest):
-    """Fetch the shards whose version differs from our copy's, check each,
-    write the endpoints first, then the files Envoy reads, put together."""
+    """Fetch the shards whose version differs from our copy's, and install
+    each that matches the manifest as it comes; then put together the files
+    Envoy reads. A shard that doesn't match yet stops the put-together, and
+    the next pass fetches only what is still behind.
+
+    Installing a shard early is safe: an endpoints file is read only by its
+    own cluster and is never older than ours, and cluster and base shards sit
+    in SHARD_DIR, which Envoy doesn't read. New clusters' endpoints are thus
+    in place before cds.yaml names them."""
     # Cluster shards have a directory of their own, so no service's name can
     # be the base shard's.
     os.makedirs(os.path.join(SHARD_DIR, "services"), exist_ok=True)
@@ -109,19 +121,22 @@ def install_manifest(manifest):
                                           os.path.join(SHARD_DIR, "services", f"{name}.yaml"), cluster)
         if eds:
             wanted[f"{name}/eds.yaml"] = (f"{XDS}/services/{name}/eds.yaml", os.path.join(EDS_DIR, f"{name}.yaml"), eds)
-    fetched = {}
-    for shard, (key, path, version) in wanted.items():
-        ours = read(path)
-        if ours is not None and md5(ours)[:8] == version:
-            continue
+    behind = [shard for shard, (key, path, version) in wanted.items()
+              if read(path) is None or md5(read(path))[:8] != version]
+
+    def fetch_shard(shard):
+        key, path, version = wanted[shard]
         body = get(key)
         if body in (None, MISSING) or md5(body)[:8] != version:
-            raise Stale(f"{key} doesn't match its manifest yet")
-        fetched[shard] = (path, body)
-    # Endpoints go in first: Envoy rejects a cds.yaml that names a cluster
-    # whose endpoints file doesn't exist yet.
-    for shard in sorted(fetched, key=lambda s: not s.endswith("/eds.yaml")):
-        install(*fetched[shard])
+            return False
+        install(path, body)
+        return True
+
+    with ThreadPoolExecutor(max_workers=FETCH_THREADS) as pool:
+        installed = dict(zip(behind, pool.map(fetch_shard, behind)))
+    stale = [shard for shard, ok in installed.items() if not ok]
+    if stale:
+        raise Stale(f"{len(stale)} shard(s), {stale[0]} first, don't match the manifest yet")
     base = yaml.safe_load(read(os.path.join(SHARD_DIR, "base.yaml")))
     shards = [yaml.safe_load(read(wanted[f"{n}/cluster.yaml"][1])) for n in sorted(manifest["services"])]
     shards.append(base["passthrough"])
@@ -130,7 +145,7 @@ def install_manifest(manifest):
         "lds.yaml": base["listeners"],
         "rds.yaml": {"resources": [{**base["routes"], "virtual_hosts": [s["route"] for s in shards]}]},
     }
-    written = list(fetched)
+    written = list(behind)
     for name, content in files.items():
         text = yaml.safe_dump(content, sort_keys=False, indent=4).encode()
         if read(os.path.join(CONFIG_DIR, name)) != text:

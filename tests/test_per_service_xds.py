@@ -268,9 +268,21 @@ def test_a_shard_that_doesn_t_match_its_manifest_is_not_installed(s3, monkeypatc
     s3.objects[f"{XDS}/services/b/eds.yaml"] = b"resources: []\n"  # newer than the manifest
     with pytest.raises(refresh.Stale):
         proxy.poll()
-    assert not (proxy.dir / "cds.yaml").exists() and not os.listdir(proxy.dir / "eds")
+    assert not (proxy.dir / "cds.yaml").exists() and "b.yaml" not in os.listdir(proxy.dir / "eds")
     run(monkeypatch, s3, tasks={**TASKS, "b": []})
     assert "cds.yaml" in proxy.poll()
+
+
+def test_after_a_stale_shard_the_next_pass_fetches_only_what_is_still_behind(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    s3.objects[f"{XDS}/services/c/eds.yaml"] = b"resources: []\n"  # mid-write
+    with pytest.raises(refresh.Stale):
+        proxy.poll()
+    assert sorted(os.listdir(proxy.dir / "eds")) == ["a.yaml", "b.yaml"]  # kept, not refetched below
+    run(monkeypatch, s3, tasks={**TASKS, "c": [task("10.0.0.8")]})
+    proxy.poll()
+    assert [k for k in s3.ops("get") if "/services/" in k] == [f"{XDS}/services/c/eds.yaml"]
+    assert proxy.file("cds.yaml") == s3.objects["mesh/cds.yaml"]
 
 
 def test_with_no_manifest_the_four_files_are_fetched_whole_as_before(s3, monkeypatch, proxy):
