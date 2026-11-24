@@ -15,7 +15,7 @@ from moto import mock_dynamodb
 HERE = os.path.dirname(__file__)
 for var in ("SERVICE_TEMPLATE_URL", "NLB_SERVICE_TEMPLATE_URL", "ALB_SERVICE_TEMPLATE_URL", "LOAD_TEMPLATE_URL",
             "DEMO_IMAGE", "LOAD_IMAGE", "CLUSTER", "CLUSTER_ARN", "MESH_DOMAIN", "S3_BUCKET", "CLOUDMAP_NAMESPACE_ID", "AWS_REGION",
-            "COMMAND_OUTPUT_BUCKET", "COMMAND_OUTPUT_PREFIX"):
+            "COMMAND_OUTPUT_BUCKET", "COMMAND_OUTPUT_PREFIX", "NAMESPACE_ID"):
     os.environ.setdefault(var, "test")
 os.environ["REGISTRY_TABLE"] = "registry"
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
@@ -23,6 +23,7 @@ for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
     os.environ.setdefault(k, "testing")
 sys.path.insert(0, os.path.join(HERE, "..", "service-api"))
 sys.path.insert(0, os.path.join(HERE, "..", "xds-transformer"))
+import graph  # noqa: E402
 import handler  # noqa: E402
 import status  # noqa: E402
 import transformer  # noqa: E402
@@ -70,6 +71,10 @@ class FakeCfn:
         stack["Parameters"] = [{"ParameterKey": k, "ParameterValue": v} for k, v in new.items()]
         stack["StackStatus"] = "UPDATE_IN_PROGRESS"
 
+    def delete_stack(self, StackName):
+        self.calls.append(("delete", StackName, {}))
+        self.stacks[StackName]["StackStatus"] = "DELETE_IN_PROGRESS"
+
     def describe_stacks(self, StackName):
         found = [s for s in self.stacks.values() if StackName in (s["StackName"], s["StackId"])]
         if not found:
@@ -96,7 +101,8 @@ def mesh(monkeypatch):
         for module in (handler, status):
             monkeypatch.setattr(module, "ddb", ddb)
             monkeypatch.setattr(module, "cfn", cfn)
-        for module in (handler, status, transformer):
+        monkeypatch.setattr(graph, "ddb", ddb)
+        for module in (handler, status, transformer, graph):
             monkeypatch.setattr(module, "REGISTRY_TABLE", "registry")
         monkeypatch.setattr(handler, "_task_counts", lambda names: {})
         monkeypatch.setattr(handler, "NAMED_IMAGES", {"demo": "demo-uri", "perf": "perf-uri"})
@@ -497,6 +503,66 @@ def test_a_row_deleted_while_its_stack_starts_stays_deleted(mesh, monkeypatch):
     api("POST", "one")
     assert row(mesh) is None
 
+
+
+# --------------------------------------------------------------------------- the dashboard's graph while a service deploys
+
+def graph_of(monkeypatch, tasks=(), stats=None):
+    """/graph's nodes, {id: (status, tasks, kind)}, and its edges, given the
+    tasks Cloud Map lists and what each task's Envoy has sent, by IP."""
+    monkeypatch.setattr(graph, "_tasks", lambda: list(tasks))
+    monkeypatch.setattr(graph, "_stats", lambda ip: {t: dict(v) for t, v in (stats or {}).get(ip, {}).items()})
+    monkeypatch.setattr(graph, "_app_stats", lambda ip, port: {})
+    body = json.loads(graph.handler({"resource": "/graph"}, None)["body"])
+    return ({n["id"]: (n["status"], n["tasks"], n["kind"]) for n in body["nodes"]},
+            [(c["source"], c["target"]) for c in body["counters"]])
+
+
+EDGE = [("edge-proxy", "10.0.0.9")]
+CALLS = {"10.0.0.9": {"mx-a": {"requests": 3, "errors": 0}}}
+
+
+def test_a_create_is_on_the_graph_deploying_at_once_and_has_no_edges_until_it_has_a_task(mesh, monkeypatch):
+    api("POST", "one")
+    assert graph_of(monkeypatch, EDGE, CALLS) == (
+        {"edge-proxy": ("READY", 1, "edge"), "mx-a": ("CREATING", 0, "service")}, [])
+    # Cloud Map lists its first task, the transformer routes it, and so it is READY.
+    assert graph_of(monkeypatch, EDGE + [("mx-a", "10.0.0.1")], CALLS) == (
+        {"edge-proxy": ("READY", 1, "edge"), "mx-a": ("READY", 1, "service")}, [("edge-proxy", "mx-a")])
+    stack_says(mesh, "CREATE_IN_PROGRESS")
+    registry_entry_runs(mesh)
+    assert graph_of(monkeypatch, [("mx-a", "10.0.0.1")])[0] == {"mx-a": ("READY", 1, "service")}
+
+
+def test_a_load_balanced_service_is_deploying_until_its_stack_writes_its_address(mesh, monkeypatch):
+    api("POST", "one", {"proxy": "nlb"})
+    assert graph_of(monkeypatch)[0] == {"mx-a": ("CREATING", 0, "nlb")}
+    assert graph_of(monkeypatch, [("mx-a", "10.0.0.1")])[0] == {"mx-a": ("CREATING", 1, "nlb")}
+    stack_says(mesh, "CREATE_IN_PROGRESS")
+    registry_entry_runs(mesh, proxy="nlb", address="lb.example")
+    assert graph_of(monkeypatch, [("mx-a", "10.0.0.1")])[0] == {"mx-a": ("READY", 1, "nlb")}
+
+
+def test_a_failed_create_stays_on_the_graph_failed_until_it_is_deleted(mesh, monkeypatch):
+    api("POST", "one")
+    stack_says(mesh, "CREATE_FAILED")
+    assert graph_of(monkeypatch)[0] == {"mx-a": ("FAILED", 0, "service")}
+    assert api("DELETE", "one") == (202, {"name": "mx-a", "status": "DELETING"})
+    stack_says(mesh, "DELETE_IN_PROGRESS")
+    assert graph_of(monkeypatch)[0] == {}
+    stack_says(mesh, "DELETE_COMPLETE")
+    assert row(mesh) is None
+
+
+def test_a_room_s_burst_of_creates_writes_each_row_once(mesh, monkeypatch):
+    names = [f"mx-{i}" for i in range(120)]
+    for name in names:
+        assert api("POST", "one", name=name)[0] == 202
+    for name in names:  # a retried POST is told to wait, and writes nothing
+        assert api("POST", "one", name=name)[0] == 409
+    nodes = graph_of(monkeypatch)[0]
+    assert len(nodes) == 120 and {s for s, _, _ in nodes.values()} == {"CREATING"}
+    assert [c[0] for c in mesh.cfn.calls].count("create") == 120
 
 
 # --------------------------------------------------------------------------- load generators' CPU

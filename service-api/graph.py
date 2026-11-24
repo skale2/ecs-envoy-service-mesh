@@ -21,6 +21,13 @@ every answer's X-Zone header with its own zone. For a mesh service it is
 Envoy's own zone-routing counters for that upstream, which cost nothing extra
 to read.
 
+Each node carries its registry status. A service is a node from the moment
+the API is asked for it, before it has a task: its row goes in, CREATING, as
+the API starts its stack, and so the dashboard shows it deploying, with no
+edges, until its first task is up. A mesh service is READY from then on, the
+moment the mesh routes it; one behind a load balancer once its stack is done.
+A create that fails stays a node, FAILED, until the service is deleted.
+
 It runs in the VPC because that is the only place the admin endpoints can be
 reached from.
 """
@@ -169,14 +176,29 @@ def _mark(by_target, measured_by):
     return by_target
 
 
-def _without_sidecar():
-    """{service: (app port, proxy)} for every service behind a load balancer."""
+def _registry():
+    """{service: (app port or None, proxy, status)} for every row in the registry."""
     return {
-        item["name"]["S"]: (int(item["port"]["N"]), item["proxy"]["S"])
+        item["name"]["S"]: (int(item["port"]["N"]) if "port" in item else None,
+                            item.get("proxy", {}).get("S", "envoy"),
+                            # A row without a status is READY: older templates write none.
+                            item.get("status", {}).get("S", "READY"))
         for page in ddb.get_paginator("scan").paginate(TableName=REGISTRY_TABLE)
         for item in page["Items"]
-        if item.get("proxy", {}).get("S") in ("nlb", "alb")
     }
+
+
+# Rows that are nodes even with no task: a service being created, and one
+# whose create failed, so it can be seen until it is deleted.
+SHOWN_WITHOUT_TASKS = ("CREATING", "FAILED")
+
+
+def _status(name, rows, tasks):
+    """The node's status: its row's, except that a mesh service being created
+    is READY once Cloud Map lists a task of it, as the transformer then routes
+    it. Edge proxy and load generators have no row, and are READY."""
+    _, proxy, status = rows.get(name, (None, "envoy", "READY"))
+    return "READY" if status == "CREATING" and proxy == "envoy" and tasks else status
 
 
 def _kind(name, balanced):
@@ -195,8 +217,12 @@ def handler(event, context):
         return replicas.handler(event, context)
     if event.get("resource", "").startswith("/services/{name}/metrics"):
         return metrics.handler(event, context)
-    tasks, balanced = _tasks(), _without_sidecar()
+    tasks, rows = _tasks(), _registry()
+    balanced = {name: (port, proxy) for name, (port, proxy, _) in rows.items()
+                if proxy in ("nlb", "alb") and port is not None}
     tasks_per_service = Counter(service for service, _ in tasks)
+    waiting = {name: 0 for name, (_, _, status) in rows.items()
+               if status in SHOWN_WITHOUT_TASKS and name not in tasks_per_service}
 
     def read(task):
         service, ip = task
@@ -220,8 +246,8 @@ def handler(event, context):
         "headers": {"Content-Type": "application/json"},
         "body": json.dumps({
             "at": int(time.time() * 1000),
-            "nodes": [{"id": name, "kind": _kind(name, balanced), "tasks": n}
-                      for name, n in sorted(tasks_per_service.items())],
+            "nodes": [{"id": name, "kind": _kind(name, balanced), "tasks": n, "status": _status(name, rows, n)}
+                      for name, n in sorted({**waiting, **tasks_per_service}.items())],
             "counters": counters,
         }),
     }

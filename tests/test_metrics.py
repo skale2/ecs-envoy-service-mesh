@@ -13,6 +13,12 @@ os.environ.setdefault("MESH_ZONES", "us-west-2a,us-west-2b")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "service-api"))
 import metrics  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def zones(monkeypatch):
+    # Whichever test file imports metrics first reads MESH_ZONES, so set them here.
+    monkeypatch.setattr(metrics, "ZONES", ["us-west-2a", "us-west-2b"])
+
 BOTH = ["requests", "errors_4xx", "errors_5xx", "latency_p50", "latency_p99", "same_zone", "healthy_replicas"]
 NOW = datetime(2026, 11, 19, 2, 10, 30, tzinfo=timezone.utc)
 
