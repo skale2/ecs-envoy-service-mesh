@@ -75,7 +75,9 @@ def discover_endpoints(namespace_id, names, cluster):
                     "port": int(attributes.get("AWS_INSTANCE_PORT", DEFAULT_APP_PORT)),
                     "az": attributes.get("AVAILABILITY_ZONE", "unknown"),
                 }))
-        return tasks
+        # DiscoverInstances answers in no fixed order, and eds.yaml is rewritten
+        # whenever its bytes change, so the tasks are put in a fixed order.
+        return sorted(tasks, key=lambda task: task[0])
 
     with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
         found = dict(zip(names, pool.map(tasks_of, names)))

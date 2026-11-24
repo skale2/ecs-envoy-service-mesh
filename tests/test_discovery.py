@@ -150,3 +150,15 @@ def test_a_timeout_keeps_every_task_too(aws):
     ecs = aws({"orders": ["t1", "t2"]}, {"t1": RUNNING, "t2": ("DEACTIVATING", "STOPPED")})
     ecs.error = ReadTimeoutError(endpoint_url="https://ecs.us-west-2.amazonaws.com")
     assert ips(aws_io.discover_endpoints("ns", ["orders"], CLUSTER), "orders") == ["10.0.0.0", "10.0.0.1"]
+
+
+def test_the_same_tasks_in_any_order_give_the_same_endpoints(aws, monkeypatch):
+    """DiscoverInstances answers in no fixed order; eds.yaml must not change when only that order does."""
+    aws({"features": ["t1", "t2", "t3"]}, {t: ("RUNNING", "RUNNING") for t in ("t1", "t2", "t3")})
+    answers = [{"InstanceId": t, "Attributes": {"AWS_INSTANCE_IPV4": ip, "AWS_INSTANCE_PORT": "8080",
+                                               "AVAILABILITY_ZONE": "us-west-2a"}}
+               for t, ip in (("t1", "10.0.0.1"), ("t2", "10.0.0.2"), ("t3", "10.0.0.3"))]
+    order = [answers, answers[::-1]]
+    monkeypatch.setattr(aws_io.cloudmap, "discover_instances", lambda **_: {"Instances": order.pop(0)})
+    first = aws_io.discover_endpoints("ns-1", ["features"], CLUSTER)
+    assert aws_io.discover_endpoints("ns-1", ["features"], CLUSTER) == first
