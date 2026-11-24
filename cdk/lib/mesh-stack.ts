@@ -63,10 +63,10 @@ export class ServiceMeshStack extends cdk.Stack {
       maxCapacity: 200,
       // The latency probes run here, each task alone on a host: one task
       // reserves 4,096 CPU units, a whole c7i.xlarge. The demo chains share
-      // hosts, 7 sidecar tasks or 16 app-only tasks to one; 32 leaves room
+      // hosts, 7 sidecar tasks or 16 app-only tasks to one. 40 leaves room
       // for both and for a rollout, which runs a service's new tasks next to
-      // its old ones.
-      perfCapacity: { instanceType: new ec2.InstanceType('c7i.xlarge'), maxCapacity: 32 },
+      // its old ones: all four probes rolling at once need 14 more hosts.
+      perfCapacity: { instanceType: new ec2.InstanceType('c7i.xlarge'), maxCapacity: 40 },
       prePullImages: Object.values(images),
     });
 
