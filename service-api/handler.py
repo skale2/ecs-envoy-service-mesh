@@ -399,14 +399,41 @@ def _update_stack(name, row, changes):
     return _resp(202, {"name": name, **summary, "status": "UPDATING"})
 
 
+# How long a POST can still be starting its service's stack: the API's own
+# timeout, with room to spare. A CREATING row with no stack that is older was
+# left by a POST that never got its stack started.
+STARTING_SECONDS = 60
+
+
 def delete_service(name):
-    """Delete the stack; the stack takes its registry row with it."""
+    """Delete the stack; the stack takes its registry row with it. A service
+    still being created is deleted the same way: CloudFormation stops the
+    create and removes what it made."""
     if not _stack(f"mesh-svc-{name}"):
+        row = _registry_row(name)
+        if row and row.get("status", {}).get("S") == "CREATING" and "stackId" not in row:
+            return _delete_unstarted(name, row)
         # No stack: it never existed, or it is declared in CDK, where its
         # resources live in the mesh stack and this API can't remove them.
         return _resp(404, {"error": f"service '{name}' is not managed by this API"})
     cfn.delete_stack(StackName=f"mesh-svc-{name}")
     return _resp(202, {"name": name, "status": "DELETING"})
+
+
+def _delete_unstarted(name, row):
+    """DELETE on a service whose POST hasn't started its stack: wait for the
+    stack if the POST may still start it, or else remove the row it left."""
+    at = row.get("requestedAt", {}).get("S", "")
+    if at and time.time() - _epoch(at) < STARTING_SECONDS:
+        return _resp(409, {"error": f"service '{name}' is starting its stack; delete it again in a few seconds"})
+    try:
+        ddb.delete_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}},
+                        ConditionExpression="#status = :creating AND attribute_not_exists(#stackId) AND #at = :at",
+                        ExpressionAttributeNames={"#status": "status", "#stackId": "stackId", "#at": "requestedAt"},
+                        ExpressionAttributeValues={":creating": {"S": "CREATING"}, ":at": {"S": at}})
+    except ddb.exceptions.ConditionalCheckFailedException:
+        return _resp(409, {"error": f"service '{name}' changed while this request ran; try again"})
+    return _resp(200, {"name": name, "status": "DELETED"})
 
 
 # ECS lookups for /execute, kept per warm function: a pinned session names

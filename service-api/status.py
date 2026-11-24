@@ -18,11 +18,13 @@ Each READY also sets the port, tasks and image from the stack's parameters,
 so after a rollback the row says what runs, not what was asked for.
 
 Every few minutes it also looks again at each DELETING row's stack, in case
-the event that its stack had gone was lost.
+the event that its stack had gone was lost, and at each CREATING row that
+never got its stack's ID: a row whose stack is there is that stack's, and one
+whose POST never started a stack is removed, so it isn't listed forever.
 """
 import json
 import os
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 
 import boto3
 
@@ -31,6 +33,10 @@ PREFIX = "mesh-svc-"
 
 cfn = boto3.client("cloudformation")
 ddb = boto3.client("dynamodb")
+
+# A CREATING row with no stack ID older than this lost its POST before the
+# stack started (the API's STARTING_SECONDS).
+STARTING = timedelta(seconds=60)
 
 # A READY row's fields, from the stack parameters that set them.
 FROM_STACK = {"AppPort": ("port", "N"), "DesiredCount": ("tasks", "N"), "ImageUri": ("image", "S")}
@@ -73,16 +79,46 @@ def handler(event, context):
 
 
 def sweep():
-    """Remove each DELETING row whose stack is gone."""
+    """Remove each DELETING row whose stack is gone, and each CREATING row
+    whose POST never started a stack."""
+    cutoff = (datetime.now(timezone.utc) - STARTING).strftime("%Y-%m-%dT%H:%M:%SZ")
     for page in ddb.get_paginator("scan").paginate(
-            TableName=REGISTRY_TABLE, FilterExpression="#status = :deleting AND attribute_exists(#stackId)",
-            ExpressionAttributeNames={"#status": "status", "#stackId": "stackId"},
-            ExpressionAttributeValues={":deleting": {"S": "DELETING"}}):
+            TableName=REGISTRY_TABLE,
+            FilterExpression="(#status = :deleting AND attribute_exists(#stackId)) OR "
+                             "(#status = :creating AND attribute_not_exists(#stackId) AND #at < :cutoff)",
+            ExpressionAttributeNames={"#status": "status", "#stackId": "stackId", "#at": "requestedAt"},
+            ExpressionAttributeValues={":deleting": {"S": "DELETING"}, ":creating": {"S": "CREATING"},
+                                       ":cutoff": {"S": cutoff}}):
         for item in page["Items"]:
             try:
-                reconcile(item["stackId"]["S"], "sweep")
+                if "stackId" in item:
+                    reconcile(item["stackId"]["S"], "sweep")
+                else:
+                    unstarted(item)
             except Exception as e:  # one row's trouble doesn't stop the rest
                 print(json.dumps({"service": item["name"]["S"], "sweep_error": str(e)}))
+
+
+def unstarted(item):
+    """A CREATING row with no stack ID: its stack's, if it has one, or else
+    removed, unless it has changed since it was read."""
+    name = item["name"]["S"]
+    try:
+        stack_id = cfn.describe_stacks(StackName=PREFIX + name)["Stacks"][0]["StackId"]
+    except cfn.exceptions.ClientError as e:
+        if "does not exist" not in str(e):
+            raise
+        stack_id = None
+    if stack_id:
+        return reconcile(stack_id, "sweep")
+    try:
+        ddb.delete_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}},
+                        ConditionExpression="#status = :creating AND attribute_not_exists(#stackId) AND #at = :at",
+                        ExpressionAttributeNames={"#status": "status", "#stackId": "stackId", "#at": "requestedAt"},
+                        ExpressionAttributeValues={":creating": {"S": "CREATING"}, ":at": item["requestedAt"]})
+        print(json.dumps({"service": name, "removed": "never started"}))
+    except ddb.exceptions.ConditionalCheckFailedException:
+        pass
 
 
 def reconcile(stack_id, event_status):

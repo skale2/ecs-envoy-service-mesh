@@ -554,6 +554,66 @@ def test_a_failed_create_stays_on_the_graph_failed_until_it_is_deleted(mesh, mon
     assert row(mesh) is None
 
 
+# --------------------------------------------------------------------------- deleting a service being created
+
+def test_a_service_being_created_can_be_deleted(mesh):
+    api("POST", "one")
+    stack_says(mesh, "CREATE_IN_PROGRESS")
+    assert api("DELETE", "one") == (202, {"name": "mx-a", "status": "DELETING"})
+    assert mesh.cfn.calls[-1][:2] == ("delete", "mesh-svc-mx-a")
+    stack_says(mesh, "DELETE_IN_PROGRESS")
+    assert row(mesh)["status"] == "DELETING"
+    stack_says(mesh, "DELETE_COMPLETE")
+    assert row(mesh) is None
+
+
+def test_a_delete_while_the_post_is_starting_the_stack_is_told_to_wait_and_loses_nothing(mesh, monkeypatch):
+    real = mesh.cfn.create_stack
+    during = {}
+
+    def create_after_a_delete(**kw):
+        during["delete"] = api("DELETE", "one")
+        return real(**kw)
+    monkeypatch.setattr(mesh.cfn, "create_stack", create_after_a_delete)
+    assert api("POST", "one")[0] == 202
+    code, out = during["delete"]
+    assert code == 409 and "starting its stack" in out["error"]
+    assert (row(mesh)["status"], row(mesh)["stackId"]) == ("CREATING", STACK_ID)
+    assert api("DELETE", "one")[0] == 202
+
+
+def lost_post(mesh, at):
+    """The row a POST wrote before it died, without starting its stack."""
+    mesh.ddb.put_item(TableName="registry", Item={
+        "name": {"S": "mx-a"}, "status": {"S": "CREATING"}, "proxy": {"S": "envoy"}, "port": {"N": "8080"},
+        "requestedAt": {"S": at}})
+
+
+def test_a_row_whose_post_never_started_its_stack_can_be_deleted_and_the_name_used_again(mesh):
+    lost_post(mesh, "2026-11-01T00:00:00Z")
+    assert api("POST", "one")[0] == 409  # what the row says: still being created
+    assert api("DELETE", "one") == (200, {"name": "mx-a", "status": "DELETED"}) and row(mesh) is None
+    assert api("POST", "one")[0] == 202
+
+
+def test_the_sweep_removes_a_row_whose_post_never_started_its_stack(mesh):
+    lost_post(mesh, "2026-11-01T00:00:00Z")
+    status.handler({"source": "aws.events", "detail-type": "Scheduled Event"}, None)
+    assert row(mesh) is None
+
+
+def test_the_sweep_leaves_a_create_still_starting_and_gives_a_started_one_its_stack(mesh):
+    lost_post(mesh, handler._now())  # its POST may still be starting the stack
+    status.handler({"source": "aws.events", "detail-type": "Scheduled Event"}, None)
+    assert row(mesh)["status"] == "CREATING"
+
+    lost_post(mesh, "2026-11-01T00:00:00Z")  # its stack started; its ID never reached the row
+    mesh.cfn.stacks["mesh-svc-mx-a"] = {"StackName": "mesh-svc-mx-a", "StackId": STACK_ID, "Parameters": [],
+                                        "StackStatus": "CREATE_FAILED", "CreationTime": datetime.now(timezone.utc)}
+    status.handler({"source": "aws.events", "detail-type": "Scheduled Event"}, None)
+    assert (row(mesh)["status"], row(mesh)["stackId"]) == ("FAILED", STACK_ID)
+
+
 def test_a_room_s_burst_of_creates_writes_each_row_once(mesh, monkeypatch):
     names = [f"mx-{i}" for i in range(120)]
     for name in names:
