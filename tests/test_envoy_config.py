@@ -33,6 +33,18 @@ def test_a_balanced_service_is_reached_through_its_load_balancer():
         "address": "internal-legacy.elb.amazonaws.com", "port_value": 8080}
 
 
+def test_a_balancer_cluster_closes_idle_connections_before_an_alb_does():
+    cluster = cfg.build_clusters_config(["legacy"], BALANCED)["resources"][0]
+    options = cluster["typed_extension_protocol_options"]["envoy.extensions.upstreams.http.v3.HttpProtocolOptions"]
+    assert options["common_http_protocol_options"]["idle_timeout"] == "50s"
+    assert "http_protocol_options" in options["explicit_http_config"]
+
+
+def test_a_mesh_cluster_keeps_envoys_default_idle_timeout():
+    cluster = cfg.build_clusters_config(["predict"], {})["resources"][0]
+    assert "typed_extension_protocol_options" not in cluster
+
+
 def test_passthrough_comes_last_in_clusters_and_routes():
     clusters = cfg.build_clusters_config(["predict", "legacy"], BALANCED)["resources"]
     assert [c["name"] for c in clusters] == ["predict", "legacy", "passthrough"]

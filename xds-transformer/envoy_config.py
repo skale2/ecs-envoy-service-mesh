@@ -20,6 +20,9 @@ ROUTES = "type.googleapis.com/envoy.config.route.v3.RouteConfiguration"
 HTTP_CONNECTION_MANAGER = ("type.googleapis.com/envoy.extensions.filters.network."
                            "http_connection_manager.v3.HttpConnectionManager")
 ROUTER = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"
+HTTP_PROTOCOL_OPTIONS = "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions"
+# Under an ALB's default idle timeout of 60 s; see build_balancer_cluster.
+BALANCER_IDLE_TIMEOUT = "50s"
 
 
 # ---------------------------------------------------------------------------
@@ -71,6 +74,18 @@ def build_balancer_cluster(name, address, port):
         "connect_timeout": "0.25s",
         "lb_policy": "ROUND_ROBIN",
         "circuit_breakers": circuit_breakers(),
+        # A load balancer closes a keep-alive connection once it has been idle
+        # for its idle timeout, 60 s on an ALB by default, while Envoy keeps an
+        # idle upstream connection for an hour. A request sent on a connection
+        # the balancer is closing at that moment fails with a 503. Envoy closes
+        # idle connections itself at 50 s, before the balancer does.
+        "typed_extension_protocol_options": {
+            "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+                "@type": HTTP_PROTOCOL_OPTIONS,
+                "common_http_protocol_options": {"idle_timeout": BALANCER_IDLE_TIMEOUT},
+                "explicit_http_config": {"http_protocol_options": {}},
+            },
+        },
         "load_assignment": {
             "cluster_name": name,
             "endpoints": [{"lb_endpoints": [endpoint(address, port)]}],
