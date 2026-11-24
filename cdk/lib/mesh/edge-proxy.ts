@@ -119,7 +119,9 @@ export class MeshEdgeProxy extends Construct {
       cluster: mesh.cluster,
       serviceName: 'edge-proxy',
       taskDefinition: taskDef,
-      desiredCount: 1,
+      // One task per AZ, so losing a task or a host leaves the other one
+      // serving while ECS replaces it; ECS spreads a service's tasks across AZs.
+      desiredCount: 2,
       capacityProviderStrategies: [{ capacityProvider: mesh.capacityProvider, weight: 1 }],
       enableExecuteCommand: true,
       minHealthyPercent: 100,
@@ -136,10 +138,11 @@ export class MeshEdgeProxy extends Construct {
       internetFacing: false,
       crossZoneEnabled: true,
       // AZ affinity: a client resolves the NLB to its node in the client's own
-      // AZ, and cross-zone load balancing takes it on to the edge proxy task.
-      // The edge runs one task, so Envoy does not apply zone-aware routing
-      // there (that needs the edge itself in two zones or more), and it
-      // spreads requests across a service's replicas in every zone.
+      // AZ, and cross-zone load balancing spreads its connections over the
+      // edge proxy's tasks in every AZ. The control plane writes no endpoints
+      // for edge-proxy itself, so each edge task's local cluster is empty and
+      // Envoy does not apply zone-aware routing there: every edge task spreads
+      // requests across a service's replicas in every zone.
       clientRoutingPolicy: elbv2.ClientRoutingPolicy.AVAILABILITY_ZONE_AFFINITY,
     });
 
