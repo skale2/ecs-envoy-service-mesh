@@ -57,10 +57,12 @@ export class ServiceMeshStack extends cdk.Stack {
       // t3.xlarge runs 3 tasks. (Fargate isn't an option: the sidecar needs
       // NET_ADMIN for iptables.) minCapacity keeps 50 hosts warm, about
       // $8/hour, so creating a service never waits for a boot; drop it to 2
-      // when not rehearsing. Past that, managed scaling grows to maxCapacity.
+      // when not rehearsing. Past that, managed scaling grows to maxCapacity:
+      // 230 holds a room of 120 people at 3 tasks each plus 40 load generators
+      // (about 180 hosts) with room for replacements.
       instanceType: new ec2.InstanceType('t3.xlarge'),
       minCapacity: 50,
-      maxCapacity: 200,
+      maxCapacity: 230,
       // The latency probes run here, each task alone on a host: one task
       // reserves 4,096 CPU units, a whole c7i.xlarge. The demo chains share
       // hosts, 7 sidecar tasks or 16 app-only tasks to one. 40 leaves room
