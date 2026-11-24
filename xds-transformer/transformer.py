@@ -19,6 +19,7 @@ shards that changed:
 
 import logging
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import aws_io
@@ -106,6 +107,10 @@ def generate_and_upload(services):
 
 
 XDS = "mesh/xds"
+# The sharded layout is written at most once a second: a busy minute's
+# events, each a pass, still write any one manifest no more often than that.
+MIN_PASS_SECONDS = 1.0
+_last_publish = [float("-inf")]
 
 
 def publish_shards(services, names, endpoints, balanced):
@@ -118,6 +123,10 @@ def publish_shards(services, names, endpoints, balanced):
     a call to any other service takes the passthrough route to the edge proxy,
     which has every service, so a missing dependency costs a hop, not the call.
     """
+    wait = _last_publish[0] + MIN_PASS_SECONDS - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    _last_publish[0] = time.monotonic()
     etags = aws_io.list_etags(BUCKET, XDS + "/")
     shards = {f"{XDS}/base.yaml": aws_io.dump({
         "listeners": build_listeners_config(),

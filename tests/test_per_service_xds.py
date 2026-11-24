@@ -93,6 +93,15 @@ TASKS = {"a": [task("10.0.0.1")], "b": [task("10.0.0.2")], "c": [task("10.0.0.3"
 MESH = {"a": service(), "b": service(), "c": service()}
 
 
+@pytest.fixture(autouse=True)
+def slept(monkeypatch):
+    """The pass floor's sleeps, recorded rather than slept."""
+    sleeps = []
+    monkeypatch.setattr(transformer.time, "sleep", sleeps.append)
+    monkeypatch.setattr(transformer, "_last_publish", [float("-inf")])
+    return sleeps
+
+
 def run(monkeypatch, s3, services=MESH, tasks=TASKS, generators=()):
     monkeypatch.setattr(transformer.aws_io, "discover_endpoints",
                         lambda ns, names, cluster: {n: tasks.get(n, []) for n in names})
@@ -159,6 +168,18 @@ def test_a_load_generator_follows_a_manifest_of_its_target_alone(s3, monkeypatch
     run(monkeypatch, s3, generators=["b-load", "gone-load"])
     assert sorted(s3.manifest(f"{XDS}/manifests/b-load.json.gz")["services"]) == ["b"]
     assert s3.manifest()["scoped"] == ["b-load"] and f"{XDS}/manifests/gone-load.json.gz" not in s3.objects
+
+
+def test_the_shards_are_written_at_most_once_a_second(s3, monkeypatch, slept):
+    clock = [100.0]
+    monkeypatch.setattr(transformer.time, "monotonic", lambda: clock[0])
+    run(monkeypatch, s3)
+    clock[0] += 0.3
+    run(monkeypatch, s3)
+    assert slept == [pytest.approx(0.7)]
+    clock[0] += 5
+    run(monkeypatch, s3)
+    assert slept == [pytest.approx(0.7)]
 
 
 def test_the_registry_row_s_depends_on_is_read():
