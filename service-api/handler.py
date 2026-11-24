@@ -81,7 +81,9 @@ TASK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 cfn = boto3.client("cloudformation", config=Config(retries={"mode": "adaptive", "max_attempts": 5}))
 ddb = boto3.client("dynamodb")
 ecs = boto3.client("ecs")
-logs = boto3.client("logs")
+# FilterLogEvents takes 10 calls a second per account, and every GET /load/<target>
+# makes one or more, so a room reading its load tests at once backs off and retries.
+logs = boto3.client("logs", config=Config(retries={"mode": "adaptive", "max_attempts": 6}))
 s3 = boto3.client("s3")
 # A room of people runs commands at once, each polling for its result, so
 # SSM calls back off when throttled (standard retries: exponential, jittered).
@@ -796,29 +798,51 @@ def _windows(target, since, tasks, limit=10, replaced=False):
     try:
         chunks = [{"logStreamNamePrefix": "app/"}]
         if replaced:
-            running = [arn.rsplit("/", 1)[1] for page in ecs.get_paginator("list_tasks").paginate(
-                           cluster=CLUSTER, serviceName=f"service-{target}-load", desiredStatus="RUNNING")
-                       for arn in page["taskArns"]]
+            try:
+                running = [arn.rsplit("/", 1)[1] for page in ecs.get_paginator("list_tasks").paginate(
+                               cluster=CLUSTER, serviceName=f"service-{target}-load", desiredStatus="RUNNING")
+                           for arn in page["taskArns"]]
+            except ecs.exceptions.ServiceNotFoundException:
+                running = []  # the stack is deleting the test, or hasn't created its service yet
             streams = [f"app/app/{task_id}" for task_id in running]
             chunks = [{"logStreamNames": streams[i:i + 100]} for i in range(0, len(streams), 100)]
-        pages = (page for chunk in chunks for page in logs.get_paginator("filter_log_events").paginate(
-            logGroupName=group,
-            startTime=int(max(since.timestamp(), time.time() - (limit + 2) * 30) * 1000),
-            **chunk,
-        ))
-        for page in pages:
-            for event in page["events"]:
-                try:
-                    line = json.loads(event["message"])
-                    end = _epoch(line["StartTime"]) + line.get("ActualDuration", 30e9) / 1e9
-                    slots[round(end / 30) * 30].append(line)
-                except (ValueError, KeyError, TypeError):
-                    pass  # not a result line
+        start = int(max(since.timestamp(), time.time() - (limit + 2) * 30) * 1000)
+        for event in (event for chunk in chunks for event in _log_events(group, start, chunk)):
+            try:
+                line = json.loads(event["message"])
+                end = _epoch(line["StartTime"]) + line.get("ActualDuration", 30e9) / 1e9
+                slots[round(end / 30) * 30].append(line)
+            except (ValueError, KeyError, TypeError):
+                pass  # not a result line
     except logs.exceptions.ResourceNotFoundException:
         pass  # the stack hasn't created its log group yet
     windows = [_window(slot, lines) for slot, lines in sorted(slots.items())
                if len(lines) >= tasks or slot < time.time() - 20]
     return windows[-limit:]
+
+
+def _log_events(group, start, chunk):
+    """The events of one chunk of a load test's log streams.
+
+    FilterLogEvents refuses a whole call if one named stream doesn't exist,
+    which is the case for a generator that a replace has just started, so a
+    refused chunk is read one stream at a time and the missing ones skipped.
+    A missing log group still raises ResourceNotFoundException."""
+    def read(**names):
+        return [event for page in logs.get_paginator("filter_log_events").paginate(
+            logGroupName=group, startTime=start, **names) for event in page["events"]]
+    try:
+        return read(**chunk)
+    except logs.exceptions.ResourceNotFoundException:
+        if len(chunk.get("logStreamNames", [])) < 2:
+            raise
+    events = []
+    for name in chunk["logStreamNames"]:
+        try:
+            events += read(logStreamNames=[name])
+        except logs.exceptions.ResourceNotFoundException:
+            pass  # this generator hasn't written its first line yet
+    return events
 
 
 def create_load(target, body):
@@ -935,8 +959,12 @@ def list_loads():
 
 
 def delete_load(target):
-    if not _stack(f"mesh-load-{target}"):
+    stack = _stack(f"mesh-load-{target}")
+    if not stack:
         return _resp(404, {"error": f"no load test against '{target}'"})
+    if stack["StackStatus"].startswith("UPDATE") and stack["StackStatus"].endswith("_IN_PROGRESS"):
+        # CloudFormation refuses to delete a stack mid-update, as just after a replace.
+        return _resp(409, {"error": f"the load test against '{target}' is changing; try again in a minute"})
     cfn.delete_stack(StackName=f"mesh-load-{target}")
     return _resp(202, {"target": target, "status": "STOPPING"})
 

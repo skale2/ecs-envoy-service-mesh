@@ -181,3 +181,58 @@ def test_a_replace_keeps_the_parameters_this_api_does_not_set(api):
 def test_the_edge_proxy_s_name_is_reserved():
     with pytest.raises(handler.BadRequest, match="edge proxy"):
         handler.create_service("edge-proxy", {}, "someone")
+
+
+class StrictLogs(FakeLogs):
+    """FilterLogEvents as AWS answers it: one named stream that doesn't exist fails the whole call."""
+
+    def get_paginator(self, op):
+        inner, fake = FakeLogs.get_paginator(self, op), self
+
+        class P:
+            def paginate(self, **kw):
+                known = {stream for stream, _ in fake.lines}
+                if any(name not in known for name in kw.get("logStreamNames", [])):
+                    fake.asked.append((op, kw))
+                    raise fake.exceptions.ResourceNotFoundException("The specified log stream does not exist.")
+                return inner.paginate(**kw)
+        return P()
+
+
+def test_a_generator_that_has_not_logged_yet_leaves_the_others_shown(monkeypatch):
+    # A replace that adds a generator: the new task runs, but its stream doesn't exist yet.
+    monkeypatch.setattr(handler, "logs", StrictLogs([], [("app/app/kept", line("2026-11-19T17:00:30Z", 4000))]))
+    monkeypatch.setattr(handler, "ecs", FakeEcs(["kept", "added"]))
+    monkeypatch.setattr(handler.time, "time", lambda: UPDATE.timestamp() + 120)
+    assert [w["achievedTps"] for w in handler._windows("mx-a", UPDATE, 2, replaced=True)] == [4000.0]
+
+
+def test_a_test_whose_service_is_gone_has_no_windows_rather_than_an_error(monkeypatch):
+    class GoneEcs:
+        exceptions = types.SimpleNamespace(ServiceNotFoundException=type("ServiceNotFound", (Exception,), {}))
+
+        def get_paginator(self, op):
+            gone = self.exceptions.ServiceNotFoundException
+
+            class P:
+                def paginate(self, **kw):
+                    raise gone()
+            return P()
+    monkeypatch.setattr(handler, "logs", StrictLogs([], [("app/app/old", line("2026-11-19T17:00:30Z", 50))]))
+    monkeypatch.setattr(handler, "ecs", GoneEcs())
+    monkeypatch.setattr(handler.time, "time", lambda: UPDATE.timestamp() + 120)
+    assert handler._windows("mx-a", UPDATE, 1, replaced=True) == []
+
+
+@pytest.mark.parametrize("status, code", [("UPDATE_IN_PROGRESS", 409), ("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS", 409),
+                                          ("UPDATE_COMPLETE", 202), ("CREATE_IN_PROGRESS", 202)])
+def test_a_test_mid_replace_is_not_deleted_but_asked_again(monkeypatch, status, code):
+    cfn = FakeCfn(status)
+    cfn.deleted = []
+    cfn.delete_stack = lambda StackName: cfn.deleted.append(StackName)
+    monkeypatch.setattr(handler, "cfn", cfn)
+    resp = handler.delete_load("mx-a")
+    assert resp["statusCode"] == code
+    assert cfn.deleted == ([] if code == 409 else ["mesh-load-mx-a"])
+    if code == 409:
+        assert "try again in a minute" in json.loads(resp["body"])["error"]
