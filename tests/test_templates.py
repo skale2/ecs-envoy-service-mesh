@@ -80,3 +80,14 @@ def test_via_edge_drops_only_the_load_generator_s_envoy():
     assert dropped[0]["Fn::If"][2]["Name"] == "envoy"
     app = next(c for c in cds if c.get("Name") == "app")
     assert app["DependsOn"]["Fn::If"][:2] == ["ViaEdge", {"Ref": "AWS::NoValue"}]
+
+
+@pytest.mark.parametrize("template", TEMPLATES)
+def test_the_task_definition_names_its_log_group_without_waiting_for_it(template):
+    """A Ref to the log group would make the task definition, and so the ECS
+    service, wait the ~10 s CloudFormation takes to call the group complete."""
+    t, td = task_definition(template)
+    group, = [(k, r) for k, r in t["Resources"].items() if r["Type"] == "AWS::Logs::LogGroup"]
+    assert group[0] not in json.dumps(td)
+    for c in td["Properties"]["ContainerDefinitions"]:
+        assert c["LogConfiguration"]["Options"]["awslogs-group"] == group[1]["Properties"]["LogGroupName"]

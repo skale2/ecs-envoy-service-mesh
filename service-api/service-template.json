@@ -227,7 +227,19 @@
               "LogDriver": "awslogs",
               "Options": {
                 "awslogs-group": {
-                  "Ref": "ServiceLogs205D48C6"
+                  "Fn::Join": [
+                    "",
+                    [
+                      "/ecs/",
+                      {
+                        "Ref": "MeshmeshDomain"
+                      },
+                      "/",
+                      {
+                        "Ref": "ServiceName"
+                      }
+                    ]
+                  ]
                 },
                 "awslogs-stream-prefix": "app",
                 "awslogs-region": {
@@ -307,7 +319,19 @@
               "LogDriver": "awslogs",
               "Options": {
                 "awslogs-group": {
-                  "Ref": "ServiceLogs205D48C6"
+                  "Fn::Join": [
+                    "",
+                    [
+                      "/ecs/",
+                      {
+                        "Ref": "MeshmeshDomain"
+                      },
+                      "/",
+                      {
+                        "Ref": "ServiceName"
+                      }
+                    ]
+                  ]
                 },
                 "awslogs-stream-prefix": "envoy",
                 "awslogs-region": {
@@ -348,7 +372,19 @@
               "LogDriver": "awslogs",
               "Options": {
                 "awslogs-group": {
-                  "Ref": "ServiceLogs205D48C6"
+                  "Fn::Join": [
+                    "",
+                    [
+                      "/ecs/",
+                      {
+                        "Ref": "MeshmeshDomain"
+                      },
+                      "/",
+                      {
+                        "Ref": "ServiceName"
+                      }
+                    ]
+                  ]
                 },
                 "awslogs-stream-prefix": "cw-agent",
                 "awslogs-region": {

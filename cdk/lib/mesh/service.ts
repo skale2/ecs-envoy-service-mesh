@@ -179,13 +179,22 @@ function importRole(scope: Construct, id: string, arn: string) {
   return iam.Role.fromRoleArn(scope, id, arn, { mutable: false });
 }
 
-/** One log group per service, with a stream prefix per container. */
+/**
+ * One log group per service, with a stream prefix per container.
+ *
+ * The containers name the group rather than reference it, so the task
+ * definition doesn't wait the ~10 s CloudFormation takes to call a new log
+ * group complete. The group itself exists within a second of that, long
+ * before ECS starts the first task.
+ */
 function serviceLogs(scope: Construct, mesh: MeshRef, name: string): Logging {
-  const logGroup = new logs.LogGroup(scope, 'Logs', {
-    logGroupName: cdk.Fn.join('', ['/ecs/', mesh.meshDomain, '/', name]),
+  const logGroupName = cdk.Fn.join('', ['/ecs/', mesh.meshDomain, '/', name]);
+  new logs.LogGroup(scope, 'Logs', {
+    logGroupName,
     retention: logs.RetentionDays.ONE_WEEK,
     removalPolicy: cdk.RemovalPolicy.DESTROY,
   });
+  const logGroup = logs.LogGroup.fromLogGroupName(scope, 'LogsByName', logGroupName);
   return (container) => ecs.LogDrivers.awsLogs({ streamPrefix: container, logGroup });
 }
 
