@@ -194,6 +194,17 @@ export class MeshControlPlane extends Construct {
       conditions: { ArnEquals: { 'ecs:cluster': props.clusterArn } },
     }));
 
+    // Only one invocation runs at a time, so a burst of task events queues up,
+    // and every queued event still runs a full pass. Drop events older than a
+    // minute: each pass re-derives everything, and the schedule below runs one
+    // every minute anyway. Without a limit, a burst keeps passes running nearly
+    // back to back long after it ends, drawing on the Cloud Map budget ECS
+    // registers tasks with.
+    transformerFn.configureAsyncInvoke({
+      maxEventAge: cdk.Duration.minutes(1),
+      retryAttempts: 0,
+    });
+
     // Three triggers, all running the same pass (see transformer.handler).
 
     // 1. Task state changes: deploys, scaling and host failures.

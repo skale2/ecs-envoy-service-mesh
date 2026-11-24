@@ -6,18 +6,23 @@ from concurrent.futures import ThreadPoolExecutor
 
 import boto3
 import yaml
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 dynamodb = boto3.client("dynamodb")
-cloudmap = boto3.client("servicediscovery")
+# ECS registers and deregisters every task through the same Cloud Map API
+# budget that ListInstances draws on. Adaptive retries slow this client down
+# when Cloud Map throttles, so a busy pass waits instead of failing whole, and
+# leaves room for ECS's own calls.
+cloudmap = boto3.client("servicediscovery", config=Config(retries={"mode": "adaptive", "max_attempts": 8}))
 ecs = boto3.client("ecs")
 s3 = boto3.client("s3")
 
 # The port the CDK app gives a service when none is set (DEFAULT_APP_PORT).
 DEFAULT_APP_PORT = 8080
-# Cloud Map calls are independent and network-bound, so they run side by side:
-# a few hundred services in one invocation, instead of minutes of round trips.
-POOL_SIZE = 32
+# Cloud Map calls are independent and network-bound, so a few run side by side.
+# More at once is a burst of ListInstances, which is what Cloud Map throttles.
+POOL_SIZE = 8
 # The most tasks one DescribeTasks call takes.
 DESCRIBE_BATCH = 100
 

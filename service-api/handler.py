@@ -75,7 +75,10 @@ PATH_RE = re.compile(r"^/[A-Za-z0-9/._-]*$")
 # An ECS task ID, the last segment of the task ARN.
 TASK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
-cfn = boto3.client("cloudformation")
+# CloudFormation takes 2 CreateStack calls a second per account, so a room
+# creating services at once is throttled: retry with backoff, inside API
+# Gateway's 29 s.
+cfn = boto3.client("cloudformation", config=Config(retries={"mode": "adaptive", "max_attempts": 5}))
 ddb = boto3.client("dynamodb")
 ecs = boto3.client("ecs")
 logs = boto3.client("logs")

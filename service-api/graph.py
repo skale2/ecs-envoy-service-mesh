@@ -84,8 +84,10 @@ def _paginate(operation, key, **kwargs):
 
 # The task list, and the last /graph's counters, are kept for a few seconds
 # per warm container: the dashboard polls /graph every 3 s and /replicas
-# needs the same list, so Cloud Map is listed once for both.
-TASKS_TTL = 5
+# needs the same list, so Cloud Map is listed once for both. Each warm
+# container lists every service once per TTL, and every open dashboard keeps
+# containers warm, so the TTL sets how much of Cloud Map's budget they take.
+TASKS_TTL = 10
 _tasks_at, _tasks_seen = 0.0, None
 _counters_at, _counters_seen = 0.0, None
 
