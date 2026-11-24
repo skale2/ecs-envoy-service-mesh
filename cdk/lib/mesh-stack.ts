@@ -53,14 +53,16 @@ export class ServiceMeshStack extends cdk.Stack {
       vpc,
       prefix,
       envoySidecarDir: path.join(projectRoot, 'envoy-sidecar'),
-      // ENIs, not CPU, bound a host: every awsvpc task needs one, so a
-      // t3.xlarge runs 3 tasks. (Fargate isn't an option: the sidecar needs
-      // NET_ADMIN for iptables.) minCapacity keeps 50 hosts warm, about
-      // $8/hour, so creating a service never waits for a boot; drop it to 2
-      // when not rehearsing. Past that, managed scaling grows to maxCapacity:
-      // 230 holds a room of 120 people at 3 tasks each plus 40 load generators
-      // (about 180 hosts) with room for replacements.
-      instanceType: new ec2.InstanceType('t3.xlarge'),
+      // Every awsvpc task needs an ENI of its own. A c7i.xlarge supports ENI
+      // trunking, which gives it 20 of them, so CPU bounds a host instead: 7
+      // tasks of the default size, where a t3.xlarge, with no trunking, runs
+      // 3. Its cores aren't shared, so no CPU steal either. (Fargate isn't an
+      // option: the sidecar needs NET_ADMIN for iptables.) minCapacity keeps
+      // 50 hosts warm, about $9/hour, so creating a service never waits for a
+      // boot; drop it to 2 when not rehearsing. Past that, managed scaling
+      // grows to maxCapacity: 230 holds a room of 120 people at 3 tasks each
+      // plus 40 load generators with room for replacements, even on t3.xlarge.
+      instanceType: new ec2.InstanceType('c7i.xlarge'),
       minCapacity: 50,
       maxCapacity: 230,
       // The latency probes run here, each task alone on a host: one task

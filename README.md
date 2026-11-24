@@ -166,7 +166,7 @@ mesh delete checkout
 
 `mesh create <name> --nlb` builds the comparison case instead: the app alone, with no Envoy sidecar, behind an internal NLB of its own, and `<name>.demo.mesh` a CNAME to that NLB. Its own calls go out uninterrupted and through the next service's NLB, as they would without a mesh. Mesh callers, load generators included, still reach it by name: the control plane gives it an Envoy cluster that points at the NLB.
 
-A service can run up to 200 tasks (`mesh create --tasks N`, or `mesh scale` later). Every task is placed through the cluster's capacity provider, so when the tasks don't fit on the fleet — a t3.xlarge holds 3 awsvpc tasks, limited by its ENIs — ECS managed scaling adds instances, up to 200 of them, and drains them again once they are empty. Scaling one service from 40 to 130 tasks grew the fleet from 50 to 63 instances, and had every task running 3 minutes later.
+A service can run up to 200 tasks (`mesh create --tasks N`, or `mesh scale` later). Every task is placed through the cluster's capacity provider, so when the tasks don't fit on the fleet — a c7i.xlarge holds 7 tasks of the default size, limited by its CPU, since ENI trunking gives it an ENI for each of 20 awsvpc tasks — ECS managed scaling adds instances, up to 200 of them, and drains them again once they are empty. Scaling one service from 40 to 130 tasks grew a fleet of t3.xlarge (3 tasks each, limited by their ENIs) from 50 to 63 instances, and had every task running 3 minutes later.
 
 ## Load Testing
 
