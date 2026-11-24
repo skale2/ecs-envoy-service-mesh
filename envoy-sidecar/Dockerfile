@@ -9,10 +9,12 @@ FROM envoyproxy/envoy:v1.36-latest
 #   curl               health checks, and the task's zone from ECS metadata
 #   python3-botocore   refresh.py's reads from S3
 #   python3-yaml       refresh.py's split of eds.yaml into a file per service
+#   dnsutils           dig and nslookup, for looking at the mesh's names from the task
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         bash \
         curl \
+        dnsutils \
         iptables \
         sudo \
         python3 \
