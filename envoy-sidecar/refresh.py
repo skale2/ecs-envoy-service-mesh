@@ -149,16 +149,25 @@ def install_manifest(manifest):
         "rds.yaml": {"resources": [{**base["routes"], "virtual_hosts": [s["route"] for s in shards]}]},
     }
     # A cluster is added before a route names it, and a route goes before its
-    # cluster does, so no request meets a route to a cluster Envoy lacks.
-    ours = yaml.safe_load(read(os.path.join(CONFIG_DIR, "cds.yaml")) or b"resources: []") or {}
-    removed = {c["name"] for c in ours.get("resources") or []} - {c["name"] for c in files["cds.yaml"]["resources"]}
+    # cluster does, so no request meets a route to a cluster Envoy lacks. When
+    # one change does both, clusters old and new go in first, then the routes,
+    # then the clusters as they are now.
+    ours = (yaml.safe_load(read(os.path.join(CONFIG_DIR, "cds.yaml")) or b"resources: []") or {}).get("resources") or []
+    new = {c["name"] for c in files["cds.yaml"]["resources"]}
+    removed, added = {c["name"] for c in ours} - new, new - {c["name"] for c in ours}
+    steps = []
+    if removed and added:
+        union = {"resources": files["cds.yaml"]["resources"] + [c for c in ours if c["name"] in removed]}
+        steps.append(("cds.yaml", union))
     order = ["rds.yaml", "lds.yaml", "cds.yaml"] if removed else ["cds.yaml", "lds.yaml", "rds.yaml"]
+    steps += [(n, files[n]) for n in order]
     written = list(behind)
-    for name, content in ((n, files[n]) for n in order):
+    for name, content in steps:
         text = yaml.safe_dump(content, sort_keys=False, indent=4).encode()
         if read(os.path.join(CONFIG_DIR, name)) != text:
             install(os.path.join(CONFIG_DIR, name), text)
-            written.append(name)
+            if name not in written:
+                written.append(name)
     return written
 
 

@@ -328,3 +328,21 @@ def test_routes_go_before_the_clusters_they_name_and_come_after_new_ones(s3, mon
     run(monkeypatch, s3, {**MESH, "a": service(["b"])})  # narrows to a and b: c's cluster goes
     proxy.poll()
     assert order.index("rds.yaml") < order.index("cds.yaml")
+
+
+def test_when_one_change_adds_and_removes_clusters_the_routes_never_name_a_missing_one(s3, monkeypatch, proxy):
+    installed = []
+    real = refresh.install
+    monkeypatch.setattr(refresh, "install", lambda path, body: installed.append((os.path.basename(path), body))
+                        or real(path, body))
+    run(monkeypatch, s3)
+    proxy.poll()
+    installed.clear()
+    run(monkeypatch, s3, {"a": service(), "b": service(), "d": service()}, {**TASKS, "d": [task("10.0.0.4")]})
+    proxy.poll()
+    files = [(n, yaml.safe_load(b)) for n, b in installed if n in ("cds.yaml", "rds.yaml")]
+    clusters = lambda c: [r["name"] for r in c["resources"]]  # noqa: E731
+    assert [n for n, _ in files] == ["cds.yaml", "rds.yaml", "cds.yaml"]
+    assert set(clusters(files[0][1])) == {"a", "b", "c", "d", "passthrough"}  # old and new, while routes change
+    assert clusters(files[2][1]) == ["a", "b", "d", "passthrough"]
+    assert proxy.file("cds.yaml") == s3.objects["mesh/cds.yaml"]
