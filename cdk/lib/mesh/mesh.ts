@@ -175,6 +175,7 @@ export class Mesh extends Construct {
       launchTemplate,
       minCapacity: props.minCapacity ?? 2,
       maxCapacity: props.maxCapacity ?? 4,
+      newInstancesProtectedFromScaleIn: true,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
     });
 
@@ -184,9 +185,12 @@ export class Mesh extends Construct {
     });
     // Services place tasks through this capacity provider, so a task that
     // doesn't fit makes ECS add instances, up to the group's maxCapacity.
+    // Scale-in may only take a host with no tasks on it: without termination
+    // protection the group picks hosts by zone balance and age, and managed
+    // draining moves every task on the host it picked.
     this.capacityProvider = new ecs.AsgCapacityProvider(this, 'AsgCapacityProvider', {
       autoScalingGroup: asg,
-      enableManagedTerminationProtection: false,
+      enableManagedTerminationProtection: true,
     });
     this.cluster.addAsgCapacityProvider(this.capacityProvider);
 
