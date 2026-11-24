@@ -78,6 +78,23 @@ def test_a_starting_balanced_service_waits_for_its_stack(monkeypatch):
     assert generate(monkeypatch, services, {"lb": TASK}) == ([], [])
 
 
+def test_a_starting_mesh_service_with_an_address_waits_without_failing_the_pass(monkeypatch):
+    services = {"ready": service("READY"), "odd": service("CREATING", address="odd.elb.example")}
+    assert generate(monkeypatch, services, {"ready": TASK}) == (["ready"], ["ready"])
+
+
+def test_a_deploying_row_with_no_tasks_gets_no_route(monkeypatch):
+    services = {"ready": service("READY"), "new": service("CREATING")}
+    written = {}
+    monkeypatch.setattr(transformer.aws_io, "discover_endpoints", lambda ns, names, cluster: {n: [] for n in names})
+    monkeypatch.setattr(transformer.aws_io, "upload_if_changed",
+                        lambda bucket, key, content: written.__setitem__(key, content) or True)
+    transformer.generate_and_upload(services)
+    hosts = [h["name"] for h in written["mesh/rds.yaml"]["resources"][0]["virtual_hosts"]]
+    clusters = [c["name"] for c in written["mesh/cds.yaml"]["resources"]]
+    assert hosts == ["ready", "passthrough"] and clusters == ["ready", "passthrough"]
+
+
 def test_get_services_reuses_task_counts_for_a_few_seconds(monkeypatch):
     calls = []
     rows = [row("READY")]

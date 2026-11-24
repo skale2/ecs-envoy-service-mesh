@@ -71,7 +71,8 @@ def generate_and_upload(services):
     mesh_services = [name for name in sorted(services) if name not in balanced]
     tasks = aws_io.discover_endpoints(NAMESPACE_ID, mesh_services, CLUSTER)
     # A starting service gets no cluster until it has a task to send callers to.
-    names = [name for name in sorted(services) if not starting(services[name]) or tasks[name]]
+    # One that has an address is no mesh service, so it has no tasks here at all.
+    names = [name for name in sorted(services) if not starting(services[name]) or tasks.get(name)]
     endpoints = {name: tasks[name] for name in names if name in tasks}
 
     files = [
