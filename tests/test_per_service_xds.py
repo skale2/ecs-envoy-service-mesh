@@ -256,6 +256,13 @@ def test_a_service_that_declares_its_calls_follows_its_own_manifest(s3, monkeypa
     assert [c["name"] for c in yaml.safe_load(proxy.file("cds.yaml"))["resources"]] == ["a", "b", "c", "passthrough"]
 
 
+def test_a_service_named_base_is_a_service_like_any_other(s3, monkeypatch, proxy):
+    run(monkeypatch, s3, {**MESH, "base": service()}, {**TASKS, "base": [task("10.0.0.5")]})
+    proxy.poll()
+    assert proxy.file("cds.yaml") == s3.objects["mesh/cds.yaml"]
+    assert proxy.poll() == []
+
+
 def test_a_shard_that_doesn_t_match_its_manifest_is_not_installed(s3, monkeypatch, proxy):
     run(monkeypatch, s3)
     s3.objects[f"{XDS}/services/b/eds.yaml"] = b"resources: []\n"  # newer than the manifest

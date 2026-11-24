@@ -100,10 +100,13 @@ def refresh():
 def install_manifest(manifest):
     """Fetch the shards whose version differs from our copy's, check each,
     write the endpoints first, then the files Envoy reads, put together."""
+    # Cluster shards have a directory of their own, so no service's name can
+    # be the base shard's.
+    os.makedirs(os.path.join(SHARD_DIR, "services"), exist_ok=True)
     wanted = {"base.yaml": (f"{XDS}/base.yaml", os.path.join(SHARD_DIR, "base.yaml"), manifest["base"])}
     for name, (eds, cluster) in manifest["services"].items():
         wanted[f"{name}/cluster.yaml"] = (f"{XDS}/services/{name}/cluster.yaml",
-                                          os.path.join(SHARD_DIR, f"{name}.yaml"), cluster)
+                                          os.path.join(SHARD_DIR, "services", f"{name}.yaml"), cluster)
         if eds:
             wanted[f"{name}/eds.yaml"] = (f"{XDS}/services/{name}/eds.yaml", os.path.join(EDS_DIR, f"{name}.yaml"), eds)
     fetched = {}
