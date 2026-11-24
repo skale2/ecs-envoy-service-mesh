@@ -150,6 +150,11 @@ def test_a_service_that_declares_its_calls_gets_a_manifest_of_just_those_and_its
     assert f"{XDS}/manifests/a.json.gz" not in s3.ops("put")
 
 
+def test_a_service_on_a_port_the_edge_doesn_t_serve_is_in_every_own_manifest(s3, monkeypatch):
+    run(monkeypatch, s3, {**MESH, "a": service(["b"]), "x": {**service(), "port": 9000}}, {**TASKS, "x": [task("10.0.0.6")]})
+    assert sorted(s3.manifest(f"{XDS}/manifests/a.json.gz")["services"]) == ["a", "b", "x"]
+
+
 def test_a_service_that_goes_or_stops_declaring_takes_its_shards_and_manifest_with_it(s3, monkeypatch):
     run(monkeypatch, s3, {**MESH, "a": service(["b"])})
     run(monkeypatch, s3, {"a": service(), "b": service()})

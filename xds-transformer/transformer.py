@@ -111,6 +111,10 @@ XDS = "mesh/xds"
 # events, each a pass, still write any one manifest no more often than that.
 MIN_PASS_SECONDS = 1.0
 _last_publish = [float("-inf")]
+# The ports the edge proxy's load balancer listens on. A call a service didn't
+# declare reaches the edge only on these, so a service on any other port is in
+# every service's own manifest, declared or not.
+EDGE_PORTS = {int(p) for p in os.environ.get("EDGE_PORTS", "8080").split(",")}
 
 
 def publish_shards(services, names, endpoints, balanced):
@@ -144,7 +148,8 @@ def publish_shards(services, names, endpoints, balanced):
         versions[name] = [eds and aws_io.version(eds), aws_io.version(cluster)]
     base = aws_io.version(shards[f"{XDS}/base.yaml"])
 
-    scoped = {name: set(s["dependsOn"]) | {name} for name, s in services.items()
+    off_edge = {name for name in names if services[name]["port"] not in EDGE_PORTS}
+    scoped = {name: set(s["dependsOn"]) | {name} | off_edge for name, s in services.items()
               if s.get("dependsOn") is not None and s["proxy"] == "envoy"}
     # A load generator, <target>-load, calls its target and nothing else, so
     # only the edge proxy and services that say nothing read every shard.
