@@ -35,15 +35,16 @@ def build_clusters_config(names, balanced):
     A service in `balanced`, {name: (DNS name, port)}, has no sidecar and is
     reached through the load balancer in front of it.
     """
-    clusters = []
-    for name in names:
-        if name in balanced:
-            address, port = balanced[name]
-            clusters.append(build_balancer_cluster(name, address, port))
-        else:
-            clusters.append(build_cluster(name))
+    clusters = [service_cluster(name, balanced) for name in names]
     clusters.append(build_passthrough_cluster())
     return {"resources": clusters}
+
+
+def service_cluster(name, balanced):
+    if name in balanced:
+        address, port = balanced[name]
+        return build_balancer_cluster(name, address, port)
+    return build_cluster(name)
 
 
 def build_cluster(name):
@@ -188,15 +189,24 @@ def build_listeners_config():
 def build_routes_config(names, mesh_domain):
     """A virtual host per service, matched by Host header; anything else
     passes through, so a sidecar never blocks traffic leaving the mesh."""
-    hosts = []
-    for name in names:
-        # A call to name:8080 carries the port in its Host header, and Envoy
-        # matches "name" and "name:port" as different domains.
-        domains = [f"{name}.{mesh_domain}", f"{name}.{mesh_domain}:*"]
-        hosts.append(virtual_host(name, domains, name))
-    hosts.append(virtual_host("passthrough", ["*"], "passthrough"))
-    routes = {"@type": ROUTES, "name": "egress_route", "virtual_hosts": hosts}
-    return {"resources": [routes]}
+    hosts = [service_host(name, mesh_domain) for name in names]
+    hosts.append(passthrough_host())
+    return {"resources": [{**route_configuration(), "virtual_hosts": hosts}]}
+
+
+def service_host(name, mesh_domain):
+    # A call to name:8080 carries the port in its Host header, and Envoy
+    # matches "name" and "name:port" as different domains.
+    return virtual_host(name, [f"{name}.{mesh_domain}", f"{name}.{mesh_domain}:*"], name)
+
+
+def passthrough_host():
+    return virtual_host("passthrough", ["*"], "passthrough")
+
+
+def route_configuration():
+    """The route table, without its virtual hosts."""
+    return {"@type": ROUTES, "name": "egress_route"}
 
 
 def virtual_host(name, domains, cluster):

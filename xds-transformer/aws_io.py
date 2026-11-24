@@ -1,6 +1,8 @@
 """The transformer's reads and writes: the registry, AWS Cloud Map, Amazon ECS and S3."""
 
+import gzip
 import hashlib
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
@@ -38,7 +40,8 @@ def namespace_name(namespace_id):
 
 
 def read_registry(table):
-    """{service: {"port", "address": its load balancer's DNS name or None, "proxy", "status"}}."""
+    """{service: {"port", "address": its load balancer's DNS name or None, "proxy", "status",
+    "dependsOn": the services it calls, or None for every one}}."""
     services = {}
     for item in paginate(dynamodb, "scan", "Items", TableName=table):
         services[item["name"]["S"]] = {
@@ -47,6 +50,7 @@ def read_registry(table):
             "proxy": item.get("proxy", {}).get("S", "envoy"),
             # A row without a status is READY: older templates write none.
             "status": item.get("status", {}).get("S", "READY"),
+            "dependsOn": [v["S"] for v in item["dependsOn"]["L"]] if "dependsOn" in item else None,
         }
     return services
 
@@ -117,11 +121,46 @@ def upload_if_changed(bucket, key, content):
     An unchanged file keeps its ETag, so every sidecar keeps getting 304s.
     Returns whether it wrote.
     """
-    body = yaml.safe_dump(content, sort_keys=False, indent=4).encode()
+    body = dump(content)
     if current_etag(bucket, key) == md5(body):
         return False
     s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/x-yaml")
     return True
+
+
+def dump(content):
+    return yaml.safe_dump(content, sort_keys=False, indent=4).encode()
+
+
+def pack(manifest):
+    """A manifest's bytes: compact JSON, gzipped with no timestamp, so the same
+    manifest is always the same bytes and keeps its ETag."""
+    return gzip.compress(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode(), mtime=0)
+
+
+def version(body):
+    """What a manifest says a shard is: enough of its MD5 to tell a change."""
+    return md5(body)[:8]
+
+
+def list_etags(bucket, prefix):
+    """{key: ETag} for every object under the prefix: a LIST per 1,000 objects,
+    rather than a HEAD per object."""
+    return {o["Key"]: o["ETag"].strip('"') for o in paginate(s3, "list_objects_v2", "Contents",
+                                                            Bucket=bucket, Prefix=prefix)}
+
+
+def put_if_changed(bucket, key, body, etags):
+    """Write the bytes unless S3 already holds them (`etags`, from list_etags)."""
+    if etags.get(key) == md5(body):
+        return False
+    kind = "application/gzip" if key.endswith(".gz") else "application/x-yaml"
+    s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType=kind)
+    return True
+
+
+def delete(bucket, key):
+    s3.delete_object(Bucket=bucket, Key=key)
 
 
 def current_etag(bucket, key):

@@ -3,17 +3,35 @@
 It reads which services exist (the registry, in DynamoDB) and where their tasks
 are (AWS Cloud Map), turns that into the four files cds, eds, lds and rds.yaml,
 and writes them to the S3 bucket, where every proxy in the mesh picks them up.
+
+It writes the config twice over. mesh/{cds,eds,lds,rds}.yaml is the whole
+mesh in four files, for proxies from before shards. Under mesh/xds/ it is in
+shards that change only when their own service does, and a manifest names
+every shard's version, so a proxy polls one small object and fetches only the
+shards that changed:
+
+  mesh/xds/manifest.json.gz          every service, for any proxy
+  mesh/xds/manifests/<name>.json.gz  only what <name> calls, if its row says (dependsOn)
+  mesh/xds/base.yaml                 the listener, and what leaves the mesh
+  mesh/xds/services/<name>/eds.yaml      its endpoints
+  mesh/xds/services/<name>/cluster.yaml  its cluster, and the route to it
 """
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import aws_io
 from envoy_config import (
     build_clusters_config,
     build_endpoints_config,
     build_listeners_config,
+    build_passthrough_cluster,
     build_routes_config,
+    passthrough_host,
+    route_configuration,
+    service_cluster,
+    service_host,
 )
 
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
@@ -84,6 +102,56 @@ def generate_and_upload(services):
     for key, content in files:
         if aws_io.upload_if_changed(BUCKET, key, content):
             logger.info("uploaded %s", key)
+    publish_shards(services, names, endpoints, balanced)
+
+
+XDS = "mesh/xds"
+
+
+def publish_shards(services, names, endpoints, balanced):
+    """The same config as shards, then the manifests that name them.
+
+    Shards go up before any manifest names them, and a proxy checks every
+    shard it fetches against its manifest, so it never installs half a change.
+    A service whose row says what it calls gets a manifest of its own, of those
+    services and itself (its own endpoints are its zone-aware local cluster);
+    a call to any other service takes the passthrough route to the edge proxy,
+    which has every service, so a missing dependency costs a hop, not the call.
+    """
+    etags = aws_io.list_etags(BUCKET, XDS + "/")
+    shards = {f"{XDS}/base.yaml": aws_io.dump({
+        "listeners": build_listeners_config(),
+        "routes": route_configuration(),
+        "passthrough": {"cluster": build_passthrough_cluster(), "route": passthrough_host()},
+    })}
+    versions = {}
+    for name in names:
+        cluster = aws_io.dump({"cluster": service_cluster(name, balanced), "route": service_host(name, MESH_DOMAIN)})
+        shards[f"{XDS}/services/{name}/cluster.yaml"] = cluster
+        eds = None
+        if name in endpoints:
+            eds = aws_io.dump(build_endpoints_config({name: endpoints[name]}, REGION))
+            shards[f"{XDS}/services/{name}/eds.yaml"] = eds
+        versions[name] = [eds and aws_io.version(eds), aws_io.version(cluster)]
+    base = aws_io.version(shards[f"{XDS}/base.yaml"])
+
+    scoped = {name: set(s["dependsOn"]) | {name} for name, s in services.items()
+              if s.get("dependsOn") is not None and s["proxy"] == "envoy"}
+    manifests = {f"{XDS}/manifests/{name}.json.gz": aws_io.pack(
+        {"base": base, "services": {n: v for n, v in versions.items() if n in scope}})
+        for name, scope in sorted(scoped.items())}
+    mesh = {f"{XDS}/manifest.json.gz": aws_io.pack({"base": base, "services": versions, "scoped": sorted(scoped)})}
+
+    # Shards, then each service's own manifest, then the mesh-wide one, which
+    # is what tells a proxy that it has a manifest of its own.
+    for batch in (shards, manifests, mesh):
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for key, put in zip(batch, pool.map(lambda kv: aws_io.put_if_changed(BUCKET, *kv, etags), batch.items())):
+                if put:
+                    logger.info("uploaded %s", key)
+    for key in sorted(set(etags) - set(shards) - set(manifests) - set(mesh)):
+        aws_io.delete(BUCKET, key)
+        logger.info("removed %s", key)
 
 
 def load_balancer_addresses(services):
