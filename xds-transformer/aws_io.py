@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import json
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
@@ -55,6 +56,13 @@ def read_registry(table):
     return services
 
 
+# The namespace's services as discover_endpoints last listed them, so the
+# rest of a pass needn't list them again: ListServices draws on the Cloud Map
+# budget that ECS registers tasks through.
+LISTED_SECONDS = 10
+_listed = {"at": float("-inf"), "namespace": None, "names": []}
+
+
 def discover_endpoints(namespace_id, names, cluster):
     """{service: [{"ip", "port", "az"}, ...]}: the tasks ECS registers in Cloud Map, less those it is stopping.
 
@@ -64,6 +72,7 @@ def discover_endpoints(namespace_id, names, cluster):
     namespace = namespace_name(namespace_id)
     created = {service["Name"] for service in paginate(
         cloudmap, "list_services", "Services", Filters=[{"Name": "NAMESPACE_ID", "Values": [namespace_id]}])}
+    _listed.update(at=time.monotonic(), namespace=namespace_id, names=sorted(created))
 
     def tasks_of(name):
         tasks = []
@@ -91,7 +100,10 @@ def discover_endpoints(namespace_id, names, cluster):
 
 
 def namespace_names(namespace_id):
-    """Every service Cloud Map has in the namespace, load generators included."""
+    """Every service Cloud Map has in the namespace, load generators included:
+    the list discover_endpoints made this pass, or a new one."""
+    if _listed["namespace"] == namespace_id and time.monotonic() - _listed["at"] < LISTED_SECONDS:
+        return list(_listed["names"])
     namespace = [{"Name": "NAMESPACE_ID", "Values": [namespace_id]}]
     return [s["Name"] for s in paginate(cloudmap, "list_services", "Services", Filters=namespace)]
 

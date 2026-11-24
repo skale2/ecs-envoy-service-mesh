@@ -37,6 +37,7 @@ class FakeCloudMap:
 
     def get_paginator(self, operation):
         if operation == "list_services":
+            self.listed = getattr(self, "listed", 0) + 1
             return Pages(lambda **_: [{"Services": [{"Name": n, "Id": f"srv-{n}"} for n in self.services]}])
         raise AssertionError(f"tasks come from DiscoverInstances, not {operation}")
 
@@ -162,3 +163,9 @@ def test_the_same_tasks_in_any_order_give_the_same_endpoints(aws, monkeypatch):
     monkeypatch.setattr(aws_io.cloudmap, "discover_instances", lambda **_: {"Instances": order.pop(0)})
     first = aws_io.discover_endpoints("ns-1", ["features"], CLUSTER)
     assert aws_io.discover_endpoints("ns-1", ["features"], CLUSTER) == first
+
+
+def test_the_rest_of_a_pass_reuses_the_service_list(aws):
+    aws({"a": ["t1"], "a-load": ["t2"]}, {"t1": RUNNING, "t2": RUNNING})
+    aws_io.discover_endpoints("ns", ["a"], CLUSTER)
+    assert sorted(aws_io.namespace_names("ns")) == ["a", "a-load"] and aws_io.cloudmap.listed == 1
