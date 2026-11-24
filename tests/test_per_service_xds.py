@@ -315,3 +315,16 @@ def test_after_a_fall_back_to_the_four_files_a_manifest_that_is_back_is_installe
     s3.objects.update(saved)  # the same manifest as before
     assert "cds.yaml" in proxy.poll()
     assert proxy.file("cds.yaml") != b"resources: []\n"
+
+
+def test_routes_go_before_the_clusters_they_name_and_come_after_new_ones(s3, monkeypatch, proxy):
+    order = []
+    real = refresh.install
+    monkeypatch.setattr(refresh, "install", lambda path, body: order.append(os.path.basename(path)) or real(path, body))
+    run(monkeypatch, s3)
+    proxy.poll()
+    assert order.index("cds.yaml") < order.index("rds.yaml")
+    order.clear()
+    run(monkeypatch, s3, {**MESH, "a": service(["b"])})  # narrows to a and b: c's cluster goes
+    proxy.poll()
+    assert order.index("rds.yaml") < order.index("cds.yaml")

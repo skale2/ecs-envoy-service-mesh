@@ -148,8 +148,13 @@ def install_manifest(manifest):
         "lds.yaml": base["listeners"],
         "rds.yaml": {"resources": [{**base["routes"], "virtual_hosts": [s["route"] for s in shards]}]},
     }
+    # A cluster is added before a route names it, and a route goes before its
+    # cluster does, so no request meets a route to a cluster Envoy lacks.
+    ours = yaml.safe_load(read(os.path.join(CONFIG_DIR, "cds.yaml")) or b"resources: []") or {}
+    removed = {c["name"] for c in ours.get("resources") or []} - {c["name"] for c in files["cds.yaml"]["resources"]}
+    order = ["rds.yaml", "lds.yaml", "cds.yaml"] if removed else ["cds.yaml", "lds.yaml", "rds.yaml"]
     written = list(behind)
-    for name, content in files.items():
+    for name, content in ((n, files[n]) for n in order):
         text = yaml.safe_dump(content, sort_keys=False, indent=4).encode()
         if read(os.path.join(CONFIG_DIR, name)) != text:
             install(os.path.join(CONFIG_DIR, name), text)
