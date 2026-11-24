@@ -1,6 +1,7 @@
 """Sharded config: the transformer writes each service's endpoints, and its
 cluster and route, as shards that change only when that service does, and a
-manifest of every shard's version."""
+manifest of every shard's version. A sidecar polls the manifest alone and
+fetches only the shards that changed."""
 import gzip
 import hashlib
 import io
@@ -18,8 +19,11 @@ for var in ("S3_BUCKET", "CLOUDMAP_NAMESPACE_ID", "REGISTRY_TABLE", "MESH_DOMAIN
     os.environ.setdefault(var, "test")
 os.environ.setdefault("AWS_REGION", "us-west-2")
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
+os.environ["SERVICE_NAME"] = "a"
 sys.path.insert(0, os.path.join(HERE, "..", "xds-transformer"))
+sys.path.insert(0, os.path.join(HERE, "..", "envoy-sidecar"))
 import aws_io  # noqa: E402
+import refresh  # noqa: E402
 import transformer  # noqa: E402
 
 XDS = "mesh/xds"
@@ -78,6 +82,7 @@ class FakeS3:
 def s3(monkeypatch):
     fake = FakeS3()
     monkeypatch.setattr(aws_io, "s3", fake)
+    monkeypatch.setattr(refresh, "s3", fake)
     return fake
 
 
@@ -197,3 +202,73 @@ def test_the_registry_row_s_depends_on_is_read():
     finally:
         aws_io.dynamodb = real
     assert registry["a"]["dependsOn"] == ["b"] and registry["b"]["dependsOn"] is None
+
+
+# --------------------------------------------------------------------------- the sidecar
+
+@pytest.fixture
+def proxy(s3, monkeypatch, tmp_path):
+    for name, path in (("CONFIG_DIR", tmp_path), ("EDS_DIR", tmp_path / "eds"), ("SHARD_DIR", tmp_path / "shards")):
+        os.makedirs(path, exist_ok=True)
+        monkeypatch.setattr(refresh, name, str(path))
+    monkeypatch.setattr(refresh, "followed", {"key": None, "body": None})
+
+    def poll():
+        s3.calls.clear()
+        return refresh.refresh()
+    return types.SimpleNamespace(dir=tmp_path, poll=poll, file=lambda name: (tmp_path / name).read_bytes())
+
+
+def split(s3):
+    """The per-service endpoint files a sidecar from before shards makes of eds.yaml."""
+    return {a["cluster_name"] + ".yaml": aws_io.dump({"resources": [a]})
+            for a in yaml.safe_load(s3.objects["mesh/eds.yaml"])["resources"]}
+
+
+def test_from_the_shards_a_proxy_puts_together_exactly_the_files_it_had_before(s3, monkeypatch, proxy):
+    run(monkeypatch, s3, {**MESH, "lb": service(proxy="nlb", address="lb.example")})
+    proxy.poll()
+    for name in ("cds.yaml", "lds.yaml", "rds.yaml"):
+        assert proxy.file(name) == s3.objects[f"mesh/{name}"], name
+    assert {n: proxy.file(f"eds/{n}") for n in os.listdir(proxy.dir / "eds")} == split(s3)
+
+
+def test_a_poll_is_one_request_and_a_change_fetches_only_its_shard(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    proxy.poll()
+    assert proxy.poll() == [] and s3.ops("get") == [f"{XDS}/manifest.json.gz"]
+    run(monkeypatch, s3, tasks={**TASKS, "b": TASKS["b"] + [task("10.0.0.9", "us-west-2b")]})
+    assert proxy.poll() == ["b/eds.yaml"]
+    assert s3.ops("get") == [f"{XDS}/manifest.json.gz", f"{XDS}/services/b/eds.yaml"]
+    assert proxy.file("eds/b.yaml") == split(s3)["b.yaml"]
+
+
+def test_a_service_that_declares_its_calls_follows_its_own_manifest(s3, monkeypatch, proxy):
+    mesh = {**MESH, "a": service(["b"])}
+    run(monkeypatch, s3, mesh)
+    proxy.poll()
+    clusters = [c["name"] for c in yaml.safe_load(proxy.file("cds.yaml"))["resources"]]
+    assert clusters == ["a", "b", "passthrough"]
+    run(monkeypatch, s3, mesh, {**TASKS, "c": [task("10.0.0.7")]})  # a doesn't call c
+    assert proxy.poll() == [] and s3.ops("get") == [f"{XDS}/manifests/a.json.gz"]
+    run(monkeypatch, s3, MESH)  # a no longer says: back to every service
+    proxy.poll()
+    assert [c["name"] for c in yaml.safe_load(proxy.file("cds.yaml"))["resources"]] == ["a", "b", "c", "passthrough"]
+
+
+def test_a_shard_that_doesn_t_match_its_manifest_is_not_installed(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    s3.objects[f"{XDS}/services/b/eds.yaml"] = b"resources: []\n"  # newer than the manifest
+    with pytest.raises(refresh.Stale):
+        proxy.poll()
+    assert not (proxy.dir / "cds.yaml").exists() and not os.listdir(proxy.dir / "eds")
+    run(monkeypatch, s3, tasks={**TASKS, "b": []})
+    assert "cds.yaml" in proxy.poll()
+
+
+def test_with_no_manifest_the_four_files_are_fetched_whole_as_before(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    for key in [k for k in s3.objects if k.startswith(XDS)]:
+        del s3.objects[key]  # a transformer from before shards
+    assert sorted(proxy.poll()) == ["cds.yaml", "eds.yaml", "lds.yaml", "rds.yaml"]
+    assert {n: proxy.file(f"eds/{n}") for n in os.listdir(proxy.dir / "eds")} == split(s3)

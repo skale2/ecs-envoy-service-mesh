@@ -1,14 +1,24 @@
 """Delivery: keeps this proxy's copy of the four files in step with S3.
 
-The control plane writes cds, eds, lds and rds.yaml to the S3 bucket. This
-process polls them with conditional GETs and moves each new version into
-/etc/envoy, where Envoy watches for it.
+The control plane writes the mesh's config to the S3 bucket. This process
+polls it and moves each new version of the four files into /etc/envoy, where
+Envoy watches for it.
 
     refresh.py --once   fetch every file now, and fail if any is missing
     refresh.py          check every 5 seconds, forever
+
+A check is one conditional GET, of a manifest: the version of every shard of
+the mesh's config, a service's endpoints in one and its cluster and route in
+another. Only the shards that changed are fetched, and the four files Envoy
+reads are put together from them here. The manifest is the mesh-wide one,
+unless it says this service has one of its own, of what it calls. With no
+manifest at all (a transformer from before shards) the four files are
+fetched whole, as they were.
 """
 
+import gzip
 import hashlib
+import json
 import os
 import sys
 import time
@@ -20,6 +30,10 @@ from botocore.exceptions import ClientError
 BUCKET = os.environ["S3_BUCKET"]
 REGION = os.environ["AWS_REGION"]
 PREFIX = "mesh"
+XDS = f"{PREFIX}/xds"
+MESH_MANIFEST = f"{XDS}/manifest.json.gz"
+SERVICE = os.environ.get("SERVICE_NAME", "")
+OWN_MANIFEST = f"{XDS}/manifests/{SERVICE}.json.gz"
 # Clusters are fetched before endpoints, the reverse of the order the
 # transformer writes them, so every cluster in a cds.yaml we fetch has its
 # endpoints in the eds.yaml we fetch next.
@@ -28,12 +42,14 @@ INTERVAL_SECONDS = 5
 
 CONFIG_DIR = "/etc/envoy"
 EDS_DIR = os.path.join(CONFIG_DIR, "eds")
+SHARD_DIR = os.path.join(CONFIG_DIR, "shards")
 
 s3 = botocore.session.get_session().create_client("s3", region_name=REGION)
 
 
 def main():
     os.makedirs(EDS_DIR, exist_ok=True)
+    os.makedirs(SHARD_DIR, exist_ok=True)
     if "--once" in sys.argv:
         try:
             refresh()
@@ -51,8 +67,96 @@ def main():
             print(f"refresh failed: {e}", flush=True)
 
 
+# The manifest this proxy follows, and its bytes as last installed.
+followed = {"key": None, "body": None}
+
+
+class Stale(Exception):
+    """A shard doesn't match its manifest: a change is being written. Try again."""
+
+
 def refresh():
-    """Install every file that changed in S3, and return their names."""
+    """Install every shard of our manifest that changed, and return the names
+    of the shards and files written."""
+    key = followed["key"] or MESH_MANIFEST
+    body = get(key, ours=followed["body"] if followed["key"] == key else None)
+    if body is MISSING and key == OWN_MANIFEST:  # ours is gone: back to the mesh-wide one
+        followed.update(key=None, body=None)
+        key, body = MESH_MANIFEST, get(MESH_MANIFEST)
+    if body is MISSING:
+        return refresh_files()
+    if body is None:
+        return []
+    manifest = json.loads(gzip.decompress(body))
+    if key == MESH_MANIFEST and SERVICE in manifest.get("scoped", []):
+        own = get(OWN_MANIFEST)
+        if own not in (None, MISSING):
+            key, body, manifest = OWN_MANIFEST, own, json.loads(gzip.decompress(own))
+    written = install_manifest(manifest)
+    followed.update(key=key, body=body)
+    return written
+
+
+def install_manifest(manifest):
+    """Fetch the shards whose version differs from our copy's, check each,
+    write the endpoints first, then the files Envoy reads, put together."""
+    wanted = {"base.yaml": (f"{XDS}/base.yaml", os.path.join(SHARD_DIR, "base.yaml"), manifest["base"])}
+    for name, (eds, cluster) in manifest["services"].items():
+        wanted[f"{name}/cluster.yaml"] = (f"{XDS}/services/{name}/cluster.yaml",
+                                          os.path.join(SHARD_DIR, f"{name}.yaml"), cluster)
+        if eds:
+            wanted[f"{name}/eds.yaml"] = (f"{XDS}/services/{name}/eds.yaml", os.path.join(EDS_DIR, f"{name}.yaml"), eds)
+    fetched = {}
+    for shard, (key, path, version) in wanted.items():
+        ours = read(path)
+        if ours is not None and md5(ours)[:8] == version:
+            continue
+        body = get(key)
+        if body in (None, MISSING) or md5(body)[:8] != version:
+            raise Stale(f"{key} doesn't match its manifest yet")
+        fetched[shard] = (path, body)
+    # Endpoints go in first: Envoy rejects a cds.yaml that names a cluster
+    # whose endpoints file doesn't exist yet.
+    for shard in sorted(fetched, key=lambda s: not s.endswith("/eds.yaml")):
+        install(*fetched[shard])
+    base = yaml.safe_load(read(os.path.join(SHARD_DIR, "base.yaml")))
+    shards = [yaml.safe_load(read(wanted[f"{n}/cluster.yaml"][1])) for n in sorted(manifest["services"])]
+    shards.append(base["passthrough"])
+    files = {
+        "cds.yaml": {"resources": [s["cluster"] for s in shards]},
+        "lds.yaml": base["listeners"],
+        "rds.yaml": {"resources": [{**base["routes"], "virtual_hosts": [s["route"] for s in shards]}]},
+    }
+    written = list(fetched)
+    for name, content in files.items():
+        text = yaml.safe_dump(content, sort_keys=False, indent=4).encode()
+        if read(os.path.join(CONFIG_DIR, name)) != text:
+            install(os.path.join(CONFIG_DIR, name), text)
+            written.append(name)
+    return written
+
+
+MISSING = object()
+
+
+def get(key, ours=None):
+    """The object's bytes; None if they are `ours`, unchanged; MISSING if there is none."""
+    request = {"Bucket": BUCKET, "Key": key}
+    if ours is not None:
+        request["IfNoneMatch"] = f'"{md5(ours)}"'
+    try:
+        return s3.get_object(**request)["Body"].read()
+    except ClientError as e:
+        code = e.response["Error"]["Code"]
+        if code in ("304", "NotModified"):
+            return None
+        if code in ("404", "NoSuchKey", "403", "AccessDenied"):
+            return MISSING
+        raise
+
+
+def refresh_files():
+    """Install every one of the four files that changed in S3, and return their names."""
     changed = {}
     for name in FILES:
         body = fetch(name)
