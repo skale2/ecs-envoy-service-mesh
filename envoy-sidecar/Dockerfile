@@ -23,8 +23,11 @@ RUN apt-get update && \
     && rm -rf /var/lib/apt/lists/*
 
 # Envoy runs as UID 101, which is also how iptables tells its traffic from the
-# app's. It needs root only for the iptables rules at startup, through sudo.
-RUN echo 'envoy ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers
+# app's. It needs root only for the iptables rules at startup, and sudo lets
+# it run those six commands and nothing else (see sudoers). The build fails
+# if the file doesn't parse.
+COPY sudoers /etc/sudoers.d/mesh-intercept
+RUN chmod 0440 /etc/sudoers.d/mesh-intercept && visudo -cf /etc/sudoers.d/mesh-intercept
 
 COPY admin.yaml bootstrap-extra.yaml /etc/envoy/
 COPY entrypoint.sh refresh.py /usr/local/bin/

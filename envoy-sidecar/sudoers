@@ -1,0 +1,12 @@
+# The envoy user (UID 101, Envoy itself) may run as root only the six
+# iptables commands that set up interception, exactly as entrypoint.sh's
+# "1. Interception" writes them: no shell, no other command, and no other
+# iptables arguments (--modprobe alone would run any program as root).
+Cmnd_Alias MESH_INTERCEPT = \
+    /usr/sbin/iptables -t nat -N ENVOY_EGRESS, \
+    /usr/sbin/iptables -t nat -A ENVOY_EGRESS -m owner --uid-owner 101 -j RETURN, \
+    /usr/sbin/iptables -t nat -A ENVOY_EGRESS -d 169.254.0.0/16 -j RETURN, \
+    /usr/sbin/iptables -t nat -A ENVOY_EGRESS -p tcp --dport 443 -j RETURN, \
+    /usr/sbin/iptables -t nat -A ENVOY_EGRESS -p tcp -j REDIRECT --to 15000, \
+    /usr/sbin/iptables -t nat -A OUTPUT -p tcp -m addrtype ! --dst-type LOCAL -j ENVOY_EGRESS
+envoy ALL=(root) NOPASSWD: MESH_INTERCEPT
