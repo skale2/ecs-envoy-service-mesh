@@ -1,11 +1,13 @@
-"""The four files, as plain dicts in Envoy's v3 API.
+"""Envoy's config, as plain dicts in its v3 API.
 
-transformer.py builds them from the registry and Cloud Map, aws_io writes them
-to the S3 bucket as YAML, and every proxy in the mesh reads the same four:
+transformer.py builds it from the registry and Cloud Map, and aws_io writes it
+to the S3 bucket as YAML: as the four whole-mesh files below, and as the
+per-service shards under mesh/xds/ that the same pieces make up. A proxy puts
+its own copy of these files together from the shards its manifest names:
 
-    cds.yaml   the clusters, one per service
-    eds.yaml   each service's tasks, grouped by zone; refresh.py splits it
-               into eds/<service>.yaml, the file each cluster points at
+    cds.yaml   the clusters, one per service, and the passthrough
+    eds.yaml   each service's tasks, grouped by zone; a proxy keeps them as
+               eds/<service>.yaml, the file each cluster points at
     lds.yaml   the listener on :15000
     rds.yaml   the routes, from Host header to cluster
 """

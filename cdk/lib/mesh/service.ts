@@ -4,8 +4,8 @@
  * Each task runs the app with an Envoy sidecar beside it. As a task starts, ECS
  * registers its IP in Cloud Map. The service's row in the registry tells the
  * transformer to route it: the transformer turns the registry and Cloud Map
- * into the four files (cds/eds/lds/rds) in the S3 bucket, and every sidecar
- * pulls them from there.
+ * into Envoy's config in the S3 bucket, and every sidecar pulls its share from
+ * there.
  *
  * Both ways of creating a service use this construct: the CDK app directly, and
  * `POST /services` through a template synthesized from it.
@@ -259,7 +259,8 @@ function addSidecar(
     memoryLimitMiB: 256,
     cpu,
     linuxParameters,
-    // The sidecar pulls the four files from S3_BUCKET, as SERVICE_NAME's proxy.
+    // The sidecar pulls its config from S3_BUCKET as SERVICE_NAME's proxy, from
+    // a manifest of its own if the service declares what it calls.
     // SIDECAR=1 installs the iptables rules; the edge proxy runs the same image
     // without them.
     environment: {

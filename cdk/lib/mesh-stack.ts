@@ -81,8 +81,9 @@ export class ServiceMeshStack extends cdk.Stack {
     // Mesh Services
     // -------------------------------------------------------
 
-    // No dependency declarations: the mesh is fully connected, so every
-    // service can reach every other one by hostname. See the transformer.
+    // No dependsOn (that is set through the service API): these follow the
+    // mesh-wide manifest, so each can reach every service by hostname. See
+    // the transformer.
     for (const serviceName of ['predict', 'features']) {
       const service = new MeshService(this, serviceName, {
         mesh: mesh.ref,

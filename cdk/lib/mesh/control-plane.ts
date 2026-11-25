@@ -146,8 +146,9 @@ export class MeshControlPlane extends Construct {
     this.xdsBucket.grantRead(this.envoyTaskRole);
 
     // The control plane: one Lambda that reads the registry and AWS Cloud Map
-    // and writes Envoy's four config files to S3. No xDS server, no stream,
-    // and nothing running between invocations.
+    // and writes Envoy's config to S3, as a manifest and per-service shards
+    // (and the whole mesh as four files). No xDS server, no stream, and
+    // nothing running between invocations.
     const projectRoot = path.join(__dirname, '..', '..', '..');
     const transformerFn = new lambda.Function(this, 'TransformerFn', {
       runtime: lambda.Runtime.PYTHON_3_11,

@@ -9,7 +9,7 @@ A working demo of an Envoy-based service mesh on Amazon ECS (EC2 launch type). D
 - **Service API** — a REST endpoint (`POST /services/{name}`) that onboards new mesh services at runtime, no CDK required
 - **Load testing** — `POST /load/{target}` holds a fixed TPS against any service, using [Fortio](https://github.com/fortio/fortio)
 - **DynamoDB service registry** — one table both entrypoints write to and the control plane reads
-- **Four config files for the whole mesh** — the mesh is fully connected, so every proxy reads the same CDS, EDS, LDS and RDS
+- **Config as per-service shards in S3** — a proxy polls one manifest and fetches only the shards that changed; every proxy has every service unless a service declares the ones it calls (`dependsOn`)
 
 ## How It Works
 
@@ -34,23 +34,41 @@ Client calls predict.demo.mesh:8080
 
 Both paths use the same Envoy xDS configuration. The only difference is where the caller sits.
 
-### The control plane is four files
+### The control plane is files in S3
 
-There is no xDS server. A Lambda function (`xds-transformer/`) reads which services exist from the registry and where their tasks are from AWS Cloud Map, and writes four files to S3, the same four for every proxy in the mesh:
+There is no xDS server. A Lambda function (`xds-transformer/`) reads which services exist from the registry and where their tasks are from AWS Cloud Map, and writes the mesh's config to S3 as shards that change only when their own service does, under `mesh/xds/`:
 
-| File | Holds |
+| Object | Holds |
 |---|---|
-| `cds.yaml` | a cluster per service, and a passthrough for traffic leaving the mesh |
-| `eds.yaml` | each service's tasks, grouped by zone |
-| `lds.yaml` | the listener on :15000 |
-| `rds.yaml` | a route per service, by Host header |
+| `base.yaml` | the listener on :15000, the route table, and the passthrough for traffic leaving the mesh |
+| `services/<name>/cluster.yaml` | the service's cluster, and its route by Host header |
+| `services/<name>/eds.yaml` | the service's tasks, grouped by zone (a service behind its own load balancer has none) |
+| `manifest.json.gz` | the version of every shard, for any proxy, and which services have a manifest of their own |
+| `manifests/<name>.json.gz` | the versions of only the shards that service's proxies need (see below) |
 
-Every proxy polls them every 5 seconds with conditional GETs (`envoy-sidecar/refresh.py`), so an unchanged file costs a 304, and moves a changed one into place, which is what Envoy watches for. Envoy reads a cluster's endpoints from a file of its own, so each proxy splits `eds.yaml` into `eds/<service>.yaml`, rewriting only the services whose tasks changed. A deploy or a scale-out therefore changes only endpoint files: Envoy updates the cluster's hosts in place and keeps its connections, instead of rebuilding the cluster.
+A pass writes the shards first, then the services' own manifests, then the mesh-wide one, and only then removes what it no longer writes, at most once a second. Every proxy polls its manifest every 5 seconds with a conditional GET (`envoy-sidecar/refresh.py`), so an unchanged manifest costs a 304. When it changes, the proxy fetches only the shards whose version differs, checks each against the manifest, and puts together the files Envoy watches: `cds.yaml`, `lds.yaml`, `rds.yaml`, and an endpoints file per cluster, `eds/<service>.yaml`. A deploy or a scale-out therefore changes only endpoint files: Envoy updates the cluster's hosts in place and keeps its connections, instead of rebuilding the cluster. A shard that doesn't match its manifest yet is being written, and the next poll fetches what is still behind.
+
+The transformer also still writes the whole mesh as four files, `mesh/{cds,eds,lds,rds}.yaml`, the same config, file for file, that a proxy following the mesh-wide manifest puts together. A proxy that finds no manifest at all fetches those instead.
 
 Two details make filesystem EDS reliable:
 
-- **Endpoints before clusters.** Envoy rejects a `cds.yaml` that names a cluster whose endpoints file doesn't exist yet, and doesn't look at it again until the next `cds.yaml`. So the transformer writes `eds.yaml` before `cds.yaml`, and each proxy reads them in the opposite order: having seen a cluster, it is sure to see that cluster's endpoints, and it writes them before moving `cds.yaml` into place.
+- **Endpoints before clusters, routes before removals.** Envoy rejects a `cds.yaml` that names a cluster whose endpoints file doesn't exist yet, and doesn't look at it again until the next `cds.yaml`. So a proxy installs endpoint shards as they arrive, before the `cds.yaml` that names them. A new cluster goes in before the route to it, and a route comes out before its cluster does, so no request meets a route to a cluster Envoy lacks.
 - **inotify instances.** Envoy watches each file with an inotify instance of its own, one per service. Linux allows 128 per user per host, and every sidecar on a host runs as the same user, so the hosts raise `fs.inotify.max_user_instances` at boot (`cdk/lib/mesh/mesh.ts`). Without it, Envoy aborts once a host's sidecars together watch more than 128 files.
+
+### Declaring what a service calls
+
+By default the mesh is fully connected: every proxy follows the mesh-wide manifest, so it has a cluster and a route for every service, and any service can call any other by name. As the mesh grows, that is mostly config for calls that never happen. A mesh service can say which services it calls, through the API (`scripts/mesh.sh` doesn't take it):
+
+```bash
+# POST at create, or PATCH later; null puts the service back on every service.
+# MESH_API and AWS_REGION are what scripts/mesh.sh exports.
+awscurl --service execute-api --region "$AWS_REGION" -X PATCH \
+  -d '{"dependsOn": ["b", "c"]}' "$MESH_API/services/a"
+```
+
+Its proxies then follow a manifest of their own, `manifests/a.json.gz`, with the services it named, itself (its own endpoints are its zone-aware `local` cluster), and any service on a port the edge proxy doesn't serve. Changing `dependsOn` writes only the registry row, so no task restarts. It is for services with a sidecar: one behind its own load balancer has nothing to scope. A load test's generators follow a manifest of their target alone, without being asked.
+
+A call to a service it didn't name still works, one hop longer. No route on the caller's proxy matches the Host header, so the call takes the passthrough to the address the app dialed, which is the edge proxy's NLB, and the edge proxy, which has every service, routes it. That holds on the ports the edge NLB listens on, `edgeProxyPorts` on the `Mesh` (8080 by default), so the transformer's `EDGE_PORTS` must list the same ports. Because the caller's Envoy counts such a call as passthrough traffic, `GET /graph`, the dashboards and the metrics routes show it as `edge-proxy` calling the target, not as the caller.
 
 ### Zone-aware routing
 
@@ -228,10 +246,10 @@ Splitting the same load across more generators doesn't change the tail, so the g
                                 │
                                 ▼
                          ┌──────────────┐
-                         │ Amazon S3    │  cds.yaml, eds.yaml, lds.yaml, rds.yaml
-                         │  (xDS YAML)  │  one set for the whole mesh
+                         │ Amazon S3    │  a manifest, and shards that change
+                         │  (xDS YAML)  │  only with their own service
                          └──────┬───────┘
-                                │ Envoy polls Amazon S3 every 5s
+                                │ each proxy polls its manifest every 5s
                ┌────────────────┼────────────────┐
                ▼                ▼                 ▼
         ┌────────────┐  ┌────────────┐    ┌────────────┐
@@ -271,13 +289,13 @@ Splitting the same load across more generators doesn't change the tail, so the g
 │           ├── registry-entry.ts     a registry row as a CloudFormation resource
 │           └── ref.ts                what a service needs from the mesh, shared through SSM
 ├── xds-transformer/                  the control plane (Python Lambda)
-│   ├── transformer.py                the Lambda: derives the mesh's four files, endpoints first
+│   ├── transformer.py                the Lambda: derives the mesh's shards and manifests
 │   ├── envoy_config.py               the files' content, as Envoy v3 API dicts
 │   └── aws_io.py                     its reads and writes: the registry, Cloud Map and S3
 ├── envoy-sidecar/                    one image for the sidecar and the edge proxy
 │   ├── entrypoint.sh                 iptables, then the bootstrap, then Envoy
 │   ├── admin.yaml                    the loopback admin interface and its read-only view
-│   ├── refresh.py                    keeps the files in step with S3
+│   ├── refresh.py                    keeps this proxy's files in step with its manifest
 │   └── Dockerfile
 ├── service-api/                      REST entrypoint (Python Lambda)
 │   ├── handler.py                    services and load tests, a CloudFormation stack each

@@ -1,8 +1,9 @@
 """The mesh's control plane: one AWS Lambda function.
 
 It reads which services exist (the registry, in DynamoDB) and where their tasks
-are (AWS Cloud Map), turns that into the four files cds, eds, lds and rds.yaml,
-and writes them to the S3 bucket, where every proxy in the mesh picks them up.
+are (AWS Cloud Map), turns that into Envoy's clusters, endpoints, listener and
+routes, and writes them to the S3 bucket, where every proxy in the mesh picks
+up its share.
 
 It writes the config twice over. mesh/{cds,eds,lds,rds}.yaml is the whole
 mesh in four files, for proxies from before shards. Under mesh/xds/ it is in

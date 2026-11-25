@@ -62,8 +62,9 @@ export interface MeshProps {
  * An Envoy service mesh on ECS/EC2.
  *
  * Creates everything a working mesh needs: ECS cluster, control plane, edge
- * proxy. Services are added with MeshService, passing `mesh.ref`. There is
- * nothing to declare about who calls whom — the mesh is fully connected.
+ * proxy. Services are added with MeshService, passing `mesh.ref`. The mesh is
+ * fully connected: a service declares nothing about who it calls, unless it
+ * narrows its own config with dependsOn through the service API.
  *
  * Usage:
  * ```ts
