@@ -32,7 +32,7 @@ Client calls predict.demo.mesh:8080
   → Envoy matches the Host header, routes to predict's task IPs
 ```
 
-Both paths use the same Envoy xDS configuration. The only difference is where the caller sits.
+Both paths use the same Envoy xDS configuration, unless the calling service has narrowed its own with `dependsOn` (see below). The only difference is where the caller sits.
 
 ### The control plane is files in S3
 
