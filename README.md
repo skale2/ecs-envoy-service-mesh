@@ -18,7 +18,7 @@ Every service in the mesh gets a DNS name like `predict.demo.mesh`. The same add
 **From inside the mesh** (sidecar path):
 ```
 App calls predict.demo.mesh:8080
-  → DNS resolves to NLB IP (Amazon Route 53 alias)
+  → DNS resolves to the edge NLB's IP (a Route 53 wildcard CNAME to the NLB)
   → iptables intercepts the outbound TCP before it leaves
   → Redirects to local Envoy sidecar on port 15000
   → Envoy matches the Host header, routes to predict's task IPs
@@ -27,7 +27,7 @@ App calls predict.demo.mesh:8080
 **From outside the mesh** (edge proxy path):
 ```
 Client calls predict.demo.mesh:8080
-  → DNS resolves to NLB IP (Amazon Route 53 alias)
+  → DNS resolves to the edge NLB's IP (a Route 53 wildcard CNAME to the NLB)
   → NLB forwards to edge proxy Envoy on port 15000
   → Envoy matches the Host header, routes to predict's task IPs
 ```
