@@ -39,13 +39,13 @@ Principle of least privilege is applied to:
 
 - **Envoy task role**: S3 read-only access (xDS configs), SSM for ECS Exec debugging, CloudWatch for metrics
 - **Transformer Lambda role**: Cloud Map `ListServices`, `GetNamespace` and `DiscoverInstances` (which IAM cannot scope to a namespace, so the function filters by namespace), S3 read/write to the xDS bucket, read-only on the service registry table, and ECS `DescribeTasks`, limited by the `ecs:cluster` condition to the mesh's cluster, to leave out the tasks ECS is stopping. The transformer never writes the registry; it only renders it.
-- **Service API Lambda role**: read-only on the service registry table (each service's own stack writes its row, through the mesh's custom-resource provider), read-only on the xDS bucket (it only needs the CloudFormation templates), CloudFormation create/update/delete scoped to `mesh-svc-*` and `mesh-load-*` stacks, the permissions those templates' resources need, and `s3:GetObject` on the command output bucket's `commands/` prefix, to return a command's whole output. The split matters: services own their registry rows and the transformer owns the generated config, so neither can corrupt the other's state.
+- **Service API Lambda role**: writes the service registry table (`PutItem`, `UpdateItem`, `DeleteItem`): a service's row goes in, CREATING, before its stack starts, and the API records `dependsOn` and UPDATING, and removes the row a failed create left. It reads two prefixes of the xDS bucket only: the CloudFormation templates (`service-api/`) and each service's endpoints (`mesh/xds/services/`, which say when a new service is routed). It creates, updates and deletes CloudFormation stacks scoped to `mesh-svc-*` and `mesh-load-*`, and has the permissions those templates' resources need: ECS services only as `service-*` in the mesh's cluster, log groups only under `/ecs/<meshDomain>/`. For `/execute` it may run `ssm:SendCommand`, with the `AWS-RunShellScript` document only, on the mesh's own hosts only (instances tagged with one of the mesh's two Auto Scaling groups), and `s3:GetObject` on the command output bucket's `commands/` prefix, to return a command's whole output. The transformer owns the generated config, which no other role can write.
 - **ECS execution role**: Standard `AmazonECSTaskExecutionRolePolicy` for image pull and log creation
 - **ECS host role**: the ECS and SSM managed policies, plus `s3:PutObject` and `s3:PutObjectAcl` on the command output bucket's `commands/` prefix, where the SSM agent writes a Run Command's output (it uploads with the `bucket-owner-full-control` ACL)
 
 ### Container Security
 
-- **NET_ADMIN / NET_RAW capabilities**: Granted only to the Envoy sidecar container (not app containers). Required for iptables rule creation. After setup, Envoy runs as non-root UID 101; the one thing that runs as root there after setup is a list-only iptables command through the mesh API's `/execute` (`docker exec -u 0`, no shell), and the API refuses any other iptables command before it reaches a host.
+- **NET_ADMIN / NET_RAW capabilities**: Granted only to the Envoy sidecar container (not app containers). Required for iptables rule creation. Envoy runs as UID 101, which holds no capability itself (its effective set is empty), so it changes iptables only through `sudo`, and the image's sudoers lets UID 101 run exactly the six interception commands, with their exact arguments, and nothing else: no shell, and no other iptables arguments (`--modprobe` would run a program as root). The one other thing that runs as root there is a list-only iptables command through the mesh API's `/execute` (`docker exec -u 0`, no shell), and the API refuses any other iptables command before it reaches a host.
 - **Edge proxy**: Runs entirely as UID 101 (non-root) since it does not use iptables.
 - **IMDSv2**: Enforced on all EC2 instances (`requireImdsv2: true`) to prevent SSRF attacks against instance metadata.
 
@@ -56,7 +56,7 @@ Principle of least privilege is applied to:
 - Block Public Access enabled on all S3 buckets
 - S3 access logging for the xDS bucket and the command output bucket, to a dedicated log bucket
 - Command output bucket (SSM Run Command output, which `/execute` reads when SSM cuts it at 24,000 characters): SSE-S3, ACLs disabled, objects expire after one day
-- Service registry table: DynamoDB encryption at rest (always on), point-in-time recovery enabled, no resource policy — reachable only through IAM by the two Lambda roles above
+- Service registry table: DynamoDB encryption at rest (always on), point-in-time recovery enabled, no resource policy — reachable only through IAM: written by the service API (a service's row, CREATING, `dependsOn`, UPDATING), by the status Lambda (each stack's status, and removing a deleted service's row) and by each stack's registry entry through the mesh's custom-resource provider (READY); read by the transformer and the graph Lambda
 
 **In transit:**
 - NLB to edge proxy: Plaintext within VPC (demo only; see below)
@@ -90,8 +90,8 @@ Principle of least privilege is applied to:
 - Managed policies used only where appropriate (SSM, CloudWatch, ECS execution)
 
 ### AWS Lambda
-- Execution role scoped to specific S3 bucket and AWS Cloud Map namespace
-- Runs without VPC attachment (accesses Amazon S3 and AWS Cloud Map via public endpoints)
+- The transformer's role is scoped to the xDS bucket and the registry table; its Cloud Map calls take `*`, as above, and the code names the namespace
+- The transformer, the service API and the status Lambda run without VPC attachment (Amazon S3, AWS Cloud Map and the other APIs through public endpoints). The graph Lambda runs in the VPC, because it reads each task's Envoy on port 9901
 - Timeout configured to prevent runaway invocations
 
 ### Security Groups
@@ -111,7 +111,7 @@ Principle of least privilege is applied to:
 - **Control plane latency**: Endpoint updates propagate in a few seconds — an ECS task state change invokes the transformer, and sidecars pick up the new config on their next 5-second poll. Traffic may route to a terminating task during that window.
 
 ### Container Capability Risks
-- NET_ADMIN allows iptables manipulation. A compromised Envoy container could alter routing rules. Mitigated by running as non-root after setup.
+- NET_ADMIN allows iptables manipulation. Envoy, UID 101, can't use it directly, and sudo lets it run only the six interception commands. A process that is root in the sidecar (a container escape, or `/execute`'s `docker exec -u 0` if the API's grammar check failed) could still alter routing rules.
 - NET_RAW allows raw socket creation. Mitigated by container isolation and VPC security groups.
 
 ## Compliance Considerations

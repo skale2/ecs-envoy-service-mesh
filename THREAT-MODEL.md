@@ -53,7 +53,7 @@ This document identifies trust boundaries, attack surfaces, threat scenarios, an
 
 | Component | Exposure | Ports |
 |-----------|----------|-------|
-| NLB | Internal (VPC only) | Per-service ports (e.g., 8080) |
+| Edge NLB | Internal (VPC only; PrivateLink for clients outside it) | The edge ports (`edgeProxyPorts`, default 8080) |
 | Edge proxy Envoy | Via NLB only | 15000 (listener), 9901 (read-only admin view) |
 | Mesh service Envoy sidecars | VPC-internal | 15000, 9901 (read-only admin view) |
 | App containers | VPC-internal | App port (e.g., 8080) |
@@ -73,8 +73,8 @@ This document identifies trust boundaries, attack surfaces, threat scenarios, an
 **Impact:** Access to any service registered in the mesh.
 
 **Mitigations:**
-- Envoy only routes to services with matching Host header entries in its xDS config
-- Unknown Host headers are rejected (no default route)
+- Envoy routes a mesh Host header only to the matching service's cluster
+- **Accepted risk:** a Host header no service matches is not rejected. Every proxy has a `*` virtual host to the passthrough cluster (ORIGINAL_DST), so a request goes to whatever address the caller dialed, as it would without the mesh
 - Production: Add authentication at the edge proxy (JWT validation, OAuth2 filter)
 
 ### T2: Container escape via NET_ADMIN capability
@@ -86,7 +86,7 @@ This document identifies trust boundaries, attack surfaces, threat scenarios, an
 **Impact:** High — could manipulate iptables to intercept or redirect traffic.
 
 **Mitigations:**
-- Envoy runs as non-root UID 101 after iptables setup
+- Envoy runs as UID 101, with no effective capability; sudo lets it run only the six interception commands, with their exact arguments, so an Envoy RCE can't take root or change the rules through sudo
 - After setup, the only root process in the sidecar is the mesh API's `/execute` listing iptables (`docker exec -u 0`, no shell); the API accepts list-only iptables words and refuses the rest, so it can't change rules
 - NET_ADMIN is on the sidecar only, not the app container
 - VPC security groups provide network-level isolation
@@ -96,13 +96,14 @@ This document identifies trust boundaries, attack surfaces, threat scenarios, an
 
 **Threat:** A compromised app container bypasses iptables interception to communicate directly with other services, circumventing mesh policies.
 
-**Likelihood:** Low — requires modifying iptables (which requires NET_ADMIN, only on the sidecar).
+**Likelihood:** Medium — modifying iptables requires NET_ADMIN, which only the sidecar has, but the rules exempt two kinds of traffic by design.
 
 **Impact:** Medium — bypasses any mesh-level access control or observability.
 
 **Mitigations:**
 - App containers do not have NET_ADMIN capability
 - iptables rules are set by the sidecar's entrypoint at container start (sidecar uses `dependsOn` with a health check, so the app container waits until iptables is configured)
+- **Accepted risk:** the rules RETURN all traffic from UID 101 (Envoy's own, or it would loop) and all TCP to port 443 (so AWS API calls go straight out). An app image that runs as UID 101, or calls another service on port 443, skips Envoy with no capability at all, and leaves no trace in the graph or Envoy's stats
 - Production: Implement NetworkPolicy or service-level mTLS for authentication
 
 ### T4: Control plane compromise (Lambda or S3)
@@ -158,7 +159,7 @@ This document identifies trust boundaries, attack surfaces, threat scenarios, an
 **Mitigations:**
 - IAM auth on every method; no anonymous or API-key access
 - `ssm:SendCommand` is allowed only on instances whose `aws:autoscaling:groupName` tag is one of the mesh's host Auto Scaling groups, and only with the `AWS-RunShellScript` document, so the role can't reach the bastion or any other instance in the account
-- The command runs inside the named container (`docker exec`), never on the host itself. In the Envoy container it runs as `nobody`, not as Envoy's user, which can `sudo`; an `iptables` listing must match a fixed grammar of listing flags before it is sent
+- The command runs inside the named container (`docker exec`), never on the host itself. In the Envoy container it runs as `nobody`, not as Envoy's user, whose `sudo` runs the interception commands; an `iptables` listing must match a fixed grammar of listing flags before it is sent
 - The role creates, updates and deletes ECS services only as `service-*` in the mesh's cluster, and log groups only under `/ecs/<meshDomain>/`
 - **Accepted risk:** within those bounds, anyone who may invoke the API gets a shell in any mesh service's app container. The demo grants it to its operators only
 
