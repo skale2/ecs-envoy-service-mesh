@@ -58,6 +58,14 @@ A sidecar keeps each request in its own Availability Zone as far as the upstream
 
 ## Quick Start
 
+The hosts are c7i.xlarge, and each awsvpc task needs a network interface of its own. ENI trunking is what lets a host hold 7 tasks of the default size rather than 3, and ECS uses it only if the account has opted in before the hosts launch. Opt in once per account and Region:
+
+```bash
+aws ecs put-account-setting-default --name awsvpcTrunking --value enabled
+```
+
+Then deploy:
+
 ```bash
 cd cdk
 npm install
