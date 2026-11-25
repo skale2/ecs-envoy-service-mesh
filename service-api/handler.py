@@ -112,9 +112,9 @@ class Busy(Exception):
 # DeleteStack calls a second per account, so a room's changes at once are
 # throttled. Past the client's own retries, each keeps trying, backing off,
 # until this long has passed, inside API Gateway's 29 s, and then tells the
-# caller to try again. A create that spent all of 20 s answered in up to 25.9 s
-# (195 at once), so 15 s leaves the rest of the request room: past 29 s the
-# caller gets a 504 for a create that then goes ahead.
+# caller to try again. At 20 s, a create among 195 at once answers in up to
+# 25.9 s, so 15 s leaves the rest of the request room: past 29 s the caller
+# gets a 504 for a create that then goes ahead.
 CFN_DEADLINE_SECONDS = 15
 THROTTLED = {"Throttling", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"}
 
