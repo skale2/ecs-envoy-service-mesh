@@ -358,10 +358,13 @@ export class Mesh extends Construct {
     // waits on a Route 53 change. A name with no service behind it falls
     // through to the edge proxy's passthrough route, which has no original
     // destination to send it to, so it gets a 503 "no healthy upstream".
-    new route53.ARecord(this, 'WildcardDnsRecord', {
+    // A CNAME, not an alias: dig and nslookup in a container then show the
+    // name the answer comes from, the edge proxy's NLB.
+    new route53.CnameRecord(this, 'WildcardDnsRecord', {
       zone: controlPlane.hostedZone,
       recordName: '*',
-      target: route53.RecordTarget.fromAlias(new route53_targets.LoadBalancerTarget(this.nlb)),
+      domainName: this.nlb.loadBalancerDnsName,
+      ttl: cdk.Duration.seconds(60),
     });
 
     // -------------------------------------------------------
