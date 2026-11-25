@@ -30,6 +30,8 @@ export interface MeshServiceApiProps {
   images: { demo: string; load: string };
   /** Where the hosts write a command's whole output, which /execute reads. */
   commandOutput: { bucket: s3.IBucket; prefix: string };
+  /** The Auto Scaling groups of the mesh's hosts: the only instances /execute may run a command on. */
+  hostAsgNames: string[];
 }
 
 /**
@@ -137,15 +139,25 @@ export class MeshServiceApi extends Construct {
     // the tagging and describe calls the resource handlers make internally.
     allow([
       'ecs:RegisterTaskDefinition', 'ecs:DeregisterTaskDefinition', 'ecs:DescribeTaskDefinition',
-      'ecs:CreateService', 'ecs:DeleteService', 'ecs:UpdateService', 'ecs:DescribeServices',
-      'ecs:TagResource', 'ecs:UntagResource',
+      'ecs:DescribeServices', 'ecs:TagResource', 'ecs:UntagResource',
       'servicediscovery:CreateService', 'servicediscovery:DeleteService', 'servicediscovery:GetService',
       'servicediscovery:TagResource', 'servicediscovery:UntagResource',
       'servicediscovery:ListTagsForResource',
-      'logs:CreateLogGroup', 'logs:DeleteLogGroup', 'logs:DescribeLogGroups',
-      'logs:PutRetentionPolicy', 'logs:TagResource', 'logs:UntagResource',
-      'logs:ListTagsForResource',
+      'logs:DescribeLogGroups',
     ], ['*']);
+    // Only the ECS services and log groups the templates name: service-<name>
+    // in the mesh's cluster, and /ecs/<meshDomain>/<name>.
+    allow(['ecs:CreateService', 'ecs:DeleteService', 'ecs:UpdateService'], [stack.formatArn({
+      service: 'ecs', resource: 'service', resourceName: `${props.mesh.clusterName}/service-*`,
+      arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
+    })]);
+    allow([
+      'logs:CreateLogGroup', 'logs:DeleteLogGroup', 'logs:PutRetentionPolicy',
+      'logs:TagResource', 'logs:UntagResource', 'logs:ListTagsForResource',
+    ], [stack.formatArn({
+      service: 'logs', resource: 'log-group', resourceName: `/ecs/${props.mesh.meshDomain}/*`,
+      arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+    })]);
     // ...and, for a service fronted by a load balancer, that balancer and the
     // record that points the service's name at it.
     allow([
@@ -181,10 +193,14 @@ export class MeshServiceApi extends Construct {
     // /execute: find a service's task and host, then docker exec through SSM.
     // AWS-managed SSM documents live in the `aws` namespace, not this account.
     allow(['ecs:ListTasks', 'ecs:DescribeTasks', 'ecs:DescribeContainerInstances'], ['*']);
-    allow(['ssm:SendCommand'], [
-      `arn:aws:ec2:${stack.region}:${stack.account}:instance/*`,
-      'arn:aws:ssm:*::document/AWS-RunShellScript',
-    ]);
+    // A command runs only on the mesh's own hosts, which their Auto Scaling
+    // group tags; never on another instance in the account, the bastion included.
+    allow(['ssm:SendCommand'], ['arn:aws:ssm:*::document/AWS-RunShellScript']);
+    fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['ssm:SendCommand'],
+      resources: [`arn:aws:ec2:${stack.region}:${stack.account}:instance/*`],
+      conditions: { StringEquals: { 'ssm:resourceTag/aws:autoscaling:groupName': props.hostAsgNames } },
+    }));
     allow(['ssm:GetCommandInvocation'], ['*']);
     allow(['s3:GetObject'], [props.commandOutput.bucket.arnForObjects(`${props.commandOutput.prefix}/*`)]);
 

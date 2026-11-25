@@ -110,6 +110,8 @@ export class ServiceMeshStack extends cdk.Stack {
       passRoleArns: [mesh.ref.executionRoleArn, mesh.ref.taskRoleArn],
       images,
       commandOutput: mesh.commandOutput,
+      hostAsgNames: [mesh.capacityProvider, mesh.perfCapacityProvider]
+        .flatMap(cp => cp ? [cp.autoScalingGroup.autoScalingGroupName] : []),
     });
 
     // -------------------------------------------------------

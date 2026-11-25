@@ -147,6 +147,21 @@ This document identifies trust boundaries, attack surfaces, threat scenarios, an
 - Task roles use least-privilege permissions, limiting blast radius of stolen credentials
 - ECS agent injects task-specific credentials via the task credential endpoint (169.254.170.2), so tasks don't need to query instance IMDS for their own role
 
+### T7: Service API and `/execute` abuse
+
+**Threat:** A caller of the service API, or code that runs as its Lambda role, uses it beyond its purpose: a shell in any service's container through `POST /services/{name}/execute`, or the role's CloudFormation, ECS and SSM rights against resources that aren't the mesh's.
+
+**Likelihood:** Low — every method requires IAM (SigV4) auth, so only principals the account grants `execute-api:Invoke` can call it.
+
+**Impact:** High — `/execute` runs any shell command in a task's app container as the app's user, or in its Envoy container as `nobody`; an `iptables` listing runs in the Envoy container as root. It works through SSM `SendCommand` on the task's host, which runs `docker exec` as root.
+
+**Mitigations:**
+- IAM auth on every method; no anonymous or API-key access
+- `ssm:SendCommand` is allowed only on instances whose `aws:autoscaling:groupName` tag is one of the mesh's host Auto Scaling groups, and only with the `AWS-RunShellScript` document, so the role can't reach the bastion or any other instance in the account
+- The command runs inside the named container (`docker exec`), never on the host itself. In the Envoy container it runs as `nobody`, not as Envoy's user, which can `sudo`; an `iptables` listing must match a fixed grammar of listing flags before it is sent
+- The role creates, updates and deletes ECS services only as `service-*` in the mesh's cluster, and log groups only under `/ecs/<meshDomain>/`
+- **Accepted risk:** within those bounds, anyone who may invoke the API gets a shell in any mesh service's app container. The demo grants it to its operators only
+
 ## Residual Risks
 
 | Risk | Status | Recommendation |
