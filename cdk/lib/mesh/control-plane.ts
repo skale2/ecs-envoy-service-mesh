@@ -21,6 +21,12 @@ export interface MeshControlPlaneProps {
   prefix: string;
   /** ECS cluster whose task state changes drive config regeneration. */
   clusterArn: string;
+  /**
+   * The ports the edge proxy's load balancer listens on. A call a service
+   * didn't declare (dependsOn) reaches the edge only on these, so the
+   * transformer puts a service on any other port in every scoped manifest.
+   */
+  edgePorts: number[];
 }
 
 /**
@@ -175,6 +181,7 @@ export class MeshControlPlane extends Construct {
         MESH_DOMAIN: props.meshDomain,
         REGISTRY_TABLE: this.registryTable.tableName,
         CLUSTER_ARN: props.clusterArn,
+        EDGE_PORTS: props.edgePorts.join(','),
       },
     });
 

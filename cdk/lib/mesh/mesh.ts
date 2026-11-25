@@ -267,6 +267,7 @@ export class Mesh extends Construct {
       meshDomain,
       prefix: props.prefix,
       clusterArn: this.cluster.clusterArn,
+      edgePorts: props.edgeProxyPorts ?? [DEFAULT_APP_PORT],
     });
     this.registryTable = controlPlane.registryTable;
     this.registryWriter = controlPlane.registryWriter;
