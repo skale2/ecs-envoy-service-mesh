@@ -8,7 +8,7 @@ import { DEFAULT_CONTAINER_CPU } from './mesh/constants';
  *
  * At the default the template names the default itself, so the task
  * definition is exactly what it was before the parameter existed. The whole
- * task must fit on one host, and a t3.xlarge has 4096: with a sidecar that is
+ * task must fit on one host, and a c7i.xlarge has 4096: with a sidecar that is
  * two of these and the metrics agent's 64.
  */
 export function containerCpuParameter(scope: Construct, withSidecar: boolean): number {

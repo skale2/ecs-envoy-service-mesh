@@ -46,8 +46,9 @@ export class ServiceStack extends cdk.Stack {
     const appPort = new cdk.CfnParameter(this, 'AppPort', {
       type: 'Number', default: DEFAULT_APP_PORT, minValue: 1, maxValue: 65535,
     });
-    // Changed in place by PATCH /services/{name}. 200 tasks is a third of the
-    // fleet's ceiling (200 instances x 3 tasks), so one service can't take it all.
+    // Changed in place by PATCH /services/{name}. 200 tasks is about an eighth
+    // of the demo fleet's ceiling (230 c7i.xlarge hosts x 7 default-size tasks),
+    // so one service can't take it all.
     const desiredCount = new cdk.CfnParameter(this, 'DesiredCount', {
       type: 'Number', default: 1, minValue: 0, maxValue: 200,
     });
