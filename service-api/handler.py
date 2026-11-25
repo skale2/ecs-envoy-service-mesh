@@ -70,6 +70,8 @@ CLUSTER = os.environ["CLUSTER"]
 MESH_DOMAIN = os.environ["MESH_DOMAIN"]
 COMMAND_OUTPUT_BUCKET = os.environ["COMMAND_OUTPUT_BUCKET"]
 COMMAND_OUTPUT_PREFIX = os.environ["COMMAND_OUTPUT_PREFIX"]
+# Where the transformer writes each service's endpoints (mesh/xds/services/).
+XDS_BUCKET = os.environ.get("XDS_BUCKET", "")
 DEFAULT_PORT = 8080
 # Most tasks one service or load test can have; the templates' DesiredCount
 # and Tasks parameters say the same.
@@ -173,14 +175,14 @@ def _registry_row(name):
     return ddb.get_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}).get("Item")
 
 
-def _service(item, counts):
+def _service(item, counts, routed=frozenset()):
     name = item["name"]["S"]
     service = {
         "name": name,
         "port": int(item["port"]["N"]) if "port" in item else None,
         "hostname": f"{name}.{MESH_DOMAIN}",
         "proxy": _proxy(item),
-        "status": _status(item, counts),
+        "status": _status(item, counts, routed),
         "tasks": counts.get(name),
     }
     if "reason" in item:
@@ -229,18 +231,44 @@ def _set_depends_on(name, depends_on):
     return True
 
 
-def _status(item, counts):
+def _status(item, counts, routed=frozenset()):
     """The row's status, except that a mesh service still being created is
-    READY once ECS runs one of its tasks: ECS lists a task in Cloud Map before
-    it is RUNNING, and the transformer routes a starting service once Cloud Map
-    lists a task of it. Its stack finishes ~40 s later; if it rolls back
+    READY once the mesh routes it: ECS runs one of its tasks, and the
+    transformer's endpoints for it (`routed`, see _routed) have had time to
+    reach every caller. Its stack finishes ~40 s later; if it rolls back
     instead, status.py makes the row FAILED."""
     # A row without a status is READY: older templates write none.
     status = item.get("status", {}).get("S", "READY")
-    running = (counts.get(item["name"]["S"]) or {}).get("running", 0)
-    if status == "CREATING" and "port" in item and _proxy(item) == "envoy" and running >= 1:
+    if _early(item, counts) and item["name"]["S"] in routed:
         return "READY"
     return status
+
+
+def _early(item, counts):
+    """Whether the row is a mesh service being created with a task running:
+    one that is READY as soon as the mesh routes it."""
+    running = (counts.get(item["name"]["S"]) or {}).get("running", 0)
+    return (item.get("status", {}).get("S") == "CREATING" and "port" in item
+            and _proxy(item) == "envoy" and running >= 1)
+
+
+# A sidecar checks its config every 5 s (envoy-sidecar/refresh.py), so
+# endpoints written this long ago have reached every caller.
+SIDECAR_POLL_SECONDS = 5
+
+
+def _routed(names):
+    """The names, of those given, whose endpoints the transformer has written
+    (mesh/xds/services/<name>/eds.yaml with a task in it) at least
+    SIDECAR_POLL_SECONDS ago. One S3 read each, side by side."""
+    def routed(name):
+        try:
+            shard = s3.get_object(Bucket=XDS_BUCKET, Key=f"mesh/xds/services/{name}/eds.yaml")
+        except (ClientError, BotoCoreError):  # not written yet, or unreadable: not routed
+            return False
+        age = (datetime.now(timezone.utc) - shard["LastModified"]).total_seconds()
+        return b"socket_address" in shard["Body"].read() and age >= SIDECAR_POLL_SECONDS
+    return {name for name, ok in zip(names, pool.map(routed, names)) if ok}
 
 
 def _proxy(item):
@@ -388,7 +416,8 @@ def get_service(name):
     item = _registry_row(name)
     if not item:
         return _resp(404, {"error": f"service '{name}' is not in the mesh"})
-    return _resp(200, _service(item, _task_counts([name])))
+    counts = _task_counts([name])
+    return _resp(200, _service(item, counts, _routed([name] if _early(item, counts) else [])))
 
 
 # GET /services's task counts, kept this long: they are seven DescribeServices
@@ -405,7 +434,9 @@ def list_services():
     if time.time() - cached["at"] > LIST_COUNTS_SECONDS or not set(names) <= cached["names"]:
         cached.update(at=time.time(), names=set(names), counts=_task_counts(names))
     counts = cached["counts"]
-    services = sorted((_service(item, counts) for item in items), key=lambda s: s["name"])
+    # The routing of a service being created is read only for those, from S3.
+    routed = _routed([item["name"]["S"] for item in items if _early(item, counts)])
+    services = sorted((_service(item, counts, routed) for item in items), key=lambda s: s["name"])
     return _resp(200, {"count": len(services), "services": services})
 
 
@@ -985,7 +1016,8 @@ def create_load(target, body):
     row = _registry_row(target) if NAME_RE.match(target) else None
     if not row:
         return _resp(404, {"error": f"service '{target}' is not in the mesh"})
-    status = _status(row, _task_counts([target]))
+    counts = _task_counts([target])
+    status = _status(row, counts, _routed([target] if _early(row, counts) else []))
     if status not in ("READY", "UPDATING") or "port" not in row:
         return _resp(409, {"error": f"service '{target}' is {status}; a load test needs it READY"})
     path = body.get("path", "/")

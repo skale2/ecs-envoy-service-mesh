@@ -77,13 +77,17 @@ export class MeshServiceApi extends Construct {
         MESH_DOMAIN: props.mesh.meshDomain,
         COMMAND_OUTPUT_BUCKET: props.commandOutput.bucket.bucketName,
         COMMAND_OUTPUT_PREFIX: props.commandOutput.prefix,
+        XDS_BUCKET: props.xdsBucket.bucketName,
       },
     });
     // The templates it creates stacks from go up first, so the code never
     // passes a parameter the templates in the bucket don't have yet.
     fn.node.addDependency(templates);
     props.registryTable.grantReadData(fn);
-    props.xdsBucket.grantRead(fn);
+    // From the xDS bucket only the templates (CloudFormation reads them as this
+    // role) and each service's endpoints, which say when a new service is routed.
+    props.xdsBucket.grantRead(fn, 'service-api/*');
+    props.xdsBucket.grantRead(fn, 'mesh/xds/services/*');
     // POST writes a service's row before it starts the stack.
     fn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
