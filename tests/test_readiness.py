@@ -47,41 +47,8 @@ def test_other_statuses_are_the_row_s():
         assert handler._status(row(status), running, {"mx-a"}) == status
 
 
-WITH_TASK = b"resources:\n-   cluster_name: x\n    endpoints:\n    -   lb_endpoints:\n        -   endpoint:\n                address:\n                    socket_address: {address: 10.0.0.1, port_value: 8080}\n"
-NO_TASK = b"resources:\n-   cluster_name: x\n    endpoints: []\n"
-
-
-class Shards:
-    """S3 holding mesh/xds/services/<name>/eds.yaml for some names: (body, age in seconds)."""
-
-    def __init__(self, shards):
-        self.shards, self.read = shards, []
-
-    def get_object(self, Bucket, Key):
-        name = Key.split("/")[3]
-        self.read.append(name)
-        if name not in self.shards:
-            raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "no such key"}}, "GetObject")
-        body, age = self.shards[name]
-        return {"Body": io.BytesIO(body), "LastModified": datetime.now(timezone.utc) - timedelta(seconds=age)}
-
-
-def test_a_service_is_routed_once_its_endpoints_have_had_time_to_reach_every_caller(monkeypatch):
-    monkeypatch.setattr(handler, "s3", Shards({"old": (WITH_TASK, 30), "young": (WITH_TASK, 2), "empty": (NO_TASK, 30)}))
-    assert handler._routed(["old", "young", "empty", "unwritten"]) == {"old"}
-
-
-def test_get_services_reads_the_routing_of_starting_services_only(monkeypatch):
-    rows = [row("READY"), {**row("CREATING"), "name": {"S": "mx-new"}}, {**row("CREATING"), "name": {"S": "mx-idle"}}]
-    shards = Shards({"mx-new": (WITH_TASK, 30)})
-    monkeypatch.setattr(handler, "s3", shards)
-    monkeypatch.setattr(handler.ddb, "get_paginator", lambda op: type("P", (), {"paginate": lambda self, **kw: [{"Items": rows}]})())
-    monkeypatch.setattr(handler, "_task_counts", lambda names: {"mx-a": {"desired": 1, "running": 1},
-                                                                  "mx-new": {"desired": 1, "running": 1}})
-    monkeypatch.setattr(handler, "_list_counts", {"at": 0.0, "names": set(), "counts": {}})
-    body = __import__("json").loads(handler.list_services()["body"])
-    assert {s["name"]: s["status"] for s in body["services"]} == {"mx-a": "READY", "mx-new": "READY", "mx-idle": "CREATING"}
-    assert shards.read == ["mx-new"]  # mx-idle has no task running, mx-a is READY already
+# When a starting service counts as routed (its eds shard has a task and was written SIDECAR_POLL_SECONDS ago)
+# is read from the transformer's status snapshot: see test_status_snapshot.py.
 
 
 def test_a_load_test_runs_once_a_generator_task_does():

@@ -22,8 +22,10 @@ import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import aws_io
+import status_snapshot
 from envoy_config import (
     build_clusters_config,
     build_endpoints_config,
@@ -136,7 +138,8 @@ def publish_shards(services, names, endpoints, balanced):
     if wait > 0:
         time.sleep(wait)
     _last_publish[0] = time.monotonic()
-    etags = aws_io.list_etags(BUCKET, XDS + "/")
+    listing = aws_io.list_objects(BUCKET, XDS + "/")
+    etags = {key: etag for key, (etag, _) in listing.items()}
     shards = {f"{XDS}/base.yaml": aws_io.dump({
         "listeners": build_listeners_config(),
         "routes": route_configuration(),
@@ -168,14 +171,21 @@ def publish_shards(services, names, endpoints, balanced):
 
     # Shards, then each service's own manifest, then the mesh-wide one, which
     # is what tells a proxy that it has a manifest of its own.
+    written = set()
     for batch in (shards, manifests, mesh):
         with ThreadPoolExecutor(max_workers=8) as pool:
             for key, put in zip(batch, pool.map(lambda kv: aws_io.put_if_changed(BUCKET, *kv, etags), batch.items())):
                 if put:
+                    written.add(key)
                     logger.info("uploaded %s", key)
     for key in sorted(set(etags) - set(shards) - set(manifests) - set(mesh)):
         aws_io.delete(BUCKET, key)
         logger.info("removed %s", key)
+    now = datetime.now(timezone.utc)
+    eds_written = {name: now if key in written else listing[key][1]
+                   for name in endpoints for key in [f"{XDS}/services/{name}/eds.yaml"]
+                   if key in written or (key in listing and listing[key][1])}
+    status_snapshot.write(BUCKET, CLUSTER, endpoints, eds_written)
 
 
 def load_balancer_addresses(services):

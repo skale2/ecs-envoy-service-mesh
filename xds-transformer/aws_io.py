@@ -18,7 +18,9 @@ dynamodb = boto3.client("dynamodb")
 # throttles, so a busy pass waits instead of failing whole, and leaves room for
 # ECS's own calls.
 cloudmap = boto3.client("servicediscovery", config=Config(retries={"mode": "adaptive", "max_attempts": 8}))
-ecs = boto3.client("ecs")
+# DescribeTasks and DescribeServices share ECS's request budget with
+# CloudFormation's own polling, so a throttled call backs off and retries.
+ecs = boto3.client("ecs", config=Config(retries={"mode": "adaptive", "max_attempts": 4}))
 s3 = boto3.client("s3")
 
 # Cloud Map calls are independent and network-bound, so a few run side by side.
@@ -26,6 +28,8 @@ s3 = boto3.client("s3")
 POOL_SIZE = 8
 # The most tasks one DescribeTasks call takes.
 DESCRIBE_BATCH = 100
+# The most services one DescribeServices call takes.
+DESCRIBE_BATCH_SERVICES = 10
 # DiscoverInstances answers at most this many, Cloud Map's limit per service.
 MAX_INSTANCES = 1000
 _namespace_names = {}
@@ -160,6 +164,28 @@ def pack(manifest):
 def version(body):
     """What a manifest says a shard is: enough of its MD5 to tell a change."""
     return md5(body)[:8]
+
+
+def service_counts(cluster):
+    """{service: {"desired", "running", "pending", "rollout", "deployments"}} for every
+    ECS service in the cluster, named as the registry names it (no "service-")."""
+    arns = list(paginate(ecs, "list_services", "serviceArns", cluster=cluster))
+    batches = [arns[i:i + DESCRIBE_BATCH_SERVICES] for i in range(0, len(arns), DESCRIBE_BATCH_SERVICES)]
+    with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
+        pages = list(pool.map(lambda batch: ecs.describe_services(cluster=cluster, services=batch)["services"], batches))
+    counts = {}
+    for svc in (svc for page in pages for svc in page):
+        primary = next((d for d in svc.get("deployments", []) if d.get("status") == "PRIMARY"), {})
+        counts[svc["serviceName"].removeprefix("service-")] = {
+            "desired": svc["desiredCount"], "running": svc["runningCount"], "pending": svc["pendingCount"],
+            "rollout": primary.get("rolloutState"), "deployments": len(svc.get("deployments", []))}
+    return counts
+
+
+def list_objects(bucket, prefix):
+    """{key: (ETag, LastModified)} for every object under the prefix, one LIST per 1,000."""
+    return {o["Key"]: (o["ETag"].strip('"'), o.get("LastModified"))
+            for o in paginate(s3, "list_objects_v2", "Contents", Bucket=bucket, Prefix=prefix)}
 
 
 def list_etags(bucket, prefix):

@@ -40,6 +40,7 @@ DELETING, and removes the row once the stack is gone. The mesh routes READY
 and UPDATING services, and a mesh service still CREATING once Cloud Map lists
 one of its tasks; the API shows that one READY once ECS runs a task of it.
 """
+import gzip
 import json
 import math
 import os
@@ -244,8 +245,8 @@ def _set_depends_on(name, depends_on):
 def _status(item, counts, routed=frozenset()):
     """The row's status, except that a mesh service still being created is
     READY once the mesh routes it: ECS runs one of its tasks, and the
-    transformer's endpoints for it (`routed`, see _routed) have had time to
-    reach every caller. Its stack finishes ~40 s later; if it rolls back
+    transformer's endpoints for it (`routed`, see _counts_and_routed) have
+    had time to reach every caller. Its stack finishes ~40 s later; if it rolls back
     instead, status.py makes the row FAILED."""
     # A row without a status is READY: older templates write none.
     status = item.get("status", {}).get("S", "READY")
@@ -265,20 +266,6 @@ def _early(item, counts):
 # A sidecar checks its config every 5 s (envoy-sidecar/refresh.py), so
 # endpoints written this long ago have reached every caller.
 SIDECAR_POLL_SECONDS = 5
-
-
-def _routed(names):
-    """The names, of those given, whose endpoints the transformer has written
-    (mesh/xds/services/<name>/eds.yaml with a task in it) at least
-    SIDECAR_POLL_SECONDS ago. One S3 read each, side by side."""
-    def routed(name):
-        try:
-            shard = s3.get_object(Bucket=XDS_BUCKET, Key=f"mesh/xds/services/{name}/eds.yaml")
-        except (ClientError, BotoCoreError):  # not written yet, or unreadable: not routed
-            return False
-        age = (datetime.now(timezone.utc) - shard["LastModified"]).total_seconds()
-        return b"socket_address" in shard["Body"].read() and age >= SIDECAR_POLL_SECONDS
-    return {name for name, ok in zip(names, pool.map(routed, names)) if ok}
 
 
 def _proxy(item):
@@ -426,8 +413,8 @@ def get_service(name):
     item = _registry_row(name)
     if not item:
         return _resp(404, {"error": f"service '{name}' is not in the mesh"})
-    counts = _task_counts([name])
-    return _resp(200, _service(item, counts, _routed([name] if _early(item, counts) else [])))
+    counts, routed, stale = _counts_and_routed([item], _task_counts)
+    return _resp(200, {**_service(item, counts, routed), **({"stale": True} if stale else {})})
 
 
 # GET /services's task counts, kept this long: they are seven DescribeServices
@@ -436,18 +423,79 @@ LIST_COUNTS_SECONDS = 3
 _list_counts = {"at": 0.0, "names": set(), "counts": {}}
 
 
-def list_services():
-    items = [item for page in ddb.get_paginator("scan").paginate(TableName=REGISTRY_TABLE)
-             for item in page["Items"]]
-    names = [item["name"]["S"] for item in items]
+def _cached_task_counts(names):
+    """_task_counts, kept LIST_COUNTS_SECONDS per warm container."""
     cached = _list_counts
     if time.time() - cached["at"] > LIST_COUNTS_SECONDS or not set(names) <= cached["names"]:
         cached.update(at=time.time(), names=set(names), counts=_task_counts(names))
-    counts = cached["counts"]
-    # The routing of a service being created is read only for those, from S3.
-    routed = _routed([item["name"]["S"] for item in items if _early(item, counts)])
+    return cached["counts"]
+
+
+def list_services():
+    items = [item for page in ddb.get_paginator("scan").paginate(TableName=REGISTRY_TABLE)
+             for item in page["Items"]]
+    counts, routed, stale = _counts_and_routed(items, _cached_task_counts)
     services = sorted((_service(item, counts, routed) for item in items), key=lambda s: s["name"])
-    return _resp(200, {"count": len(services), "services": services})
+    return _resp(200, {"count": len(services), "services": services, **({"stale": True} if stale else {})})
+
+
+# Task counts, and the routing of a service being created, come from one
+# object the transformer writes every pass (xds-transformer/status_snapshot.py).
+# A request reads it instead of asking ECS, ten services to a DescribeServices
+# call, so a room asking at once costs one S3 read each.
+SNAPSHOT_KEY = "mesh/status/services.json.gz"
+# The transformer runs at least once a minute; a snapshot older than this
+# means it has stopped, and requests ask ECS as before.
+SNAPSHOT_MAX_AGE_SECONDS = 90
+THROTTLED = ("ThrottlingException", "Throttling", "TooManyRequestsException")
+
+
+def _snapshot():
+    """(snapshot, current): the transformer's last status snapshot, and whether
+    both it and its ECS counts are under SNAPSHOT_MAX_AGE_SECONDS old."""
+    if not XDS_BUCKET:
+        return None, False
+    try:
+        snap = json.loads(gzip.decompress(s3.get_object(Bucket=XDS_BUCKET, Key=SNAPSHOT_KEY)["Body"].read()))
+        now = datetime.now(timezone.utc)
+        current = all(snap.get(k) and (now - datetime.fromisoformat(snap[k])).total_seconds() <= SNAPSHOT_MAX_AGE_SECONDS
+                      for k in ("at", "countsAt"))
+        return snap, current
+    except Exception:  # noqa: BLE001 - none yet, or unreadable: ask ECS as before
+        return None, False
+
+
+def _counts_and_routed(items, ecs_counts):
+    """({name: {desired, running}}, {routed names}, stale) for these registry
+    rows, from a current snapshot. A service is routed once its eds shard has
+    a task and was written SIDECAR_POLL_SECONDS ago; a shard is rewritten
+    whenever its tasks change and removed with its service, so a name
+    created again waits again. Without a current snapshot the counts come from
+    ECS as before and nothing is routed early (the stack makes the row READY);
+    if ECS throttles that, the last snapshot answers, marked stale."""
+    names = [item["name"]["S"] for item in items]
+    snap, current = _snapshot()
+    if not current:
+        try:
+            return ecs_counts(names), set(), False
+        except ClientError as exc:
+            if snap is None or exc.response["Error"]["Code"] not in THROTTLED:
+                raise
+    counts = {name: {"desired": c["desired"], "running": c["running"]}
+              for name in names for c in [snap["ecs"].get(name)] if c}
+    now = datetime.now(timezone.utc)
+    routed = {item["name"]["S"] for item in items if _early(item, counts)
+              for r in [snap["routing"].get(item["name"]["S"])]
+              if r and r["endpoints"] >= 1
+              and (now - datetime.fromisoformat(r["edsAt"])).total_seconds() >= SIDECAR_POLL_SECONDS}
+    return counts, routed, not current
+
+
+def _running(name):
+    """How many tasks of an ECS service (a load generator's) are running."""
+    snap, current = _snapshot()
+    counts = snap["ecs"] if current else _task_counts([name])
+    return (counts.get(name) or {}).get("running", 0)
 
 
 def scale_service(name, body):
@@ -1026,8 +1074,8 @@ def create_load(target, body):
     row = _registry_row(target) if NAME_RE.match(target) else None
     if not row:
         return _resp(404, {"error": f"service '{target}' is not in the mesh"})
-    counts = _task_counts([target])
-    status = _status(row, counts, _routed([target] if _early(row, counts) else []))
+    counts, routed, _ = _counts_and_routed([row], _task_counts)
+    status = _status(row, counts, routed)
     if status not in ("READY", "UPDATING") or "port" not in row:
         return _resp(409, {"error": f"service '{target}' is {status}; a load test needs it READY"})
     path = body.get("path", "/")
@@ -1109,7 +1157,7 @@ def get_load(target):
     # The log read on the pool, the counts here: _task_counts uses the pool itself.
     windows = pool.submit(_windows, target, updated or stack["CreationTime"], settings["tasks"],
                           replaced=bool(updated))
-    running = (_task_counts([f"{target}-load"]).get(f"{target}-load") or {}).get("running", 0)
+    running = _running(f"{target}-load")
     windows = windows.result()
     return _resp(200, {
         "target": target,

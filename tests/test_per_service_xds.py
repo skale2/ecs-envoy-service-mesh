@@ -106,6 +106,8 @@ def slept(monkeypatch):
     sleeps = []
     monkeypatch.setattr(transformer.time, "sleep", sleeps.append)
     monkeypatch.setattr(transformer, "_last_publish", [float("-inf")])
+    # The status snapshot has tests of its own (test_status_snapshot.py); these count xDS writes.
+    monkeypatch.setattr(transformer.status_snapshot, "write", lambda *args: None)
     return sleeps
 
 
@@ -355,3 +357,24 @@ def test_when_one_change_adds_and_removes_clusters_the_routes_never_name_a_missi
     assert set(clusters(files[0][1])) == {"a", "b", "c", "d", "passthrough"}  # old and new, while routes change
     assert clusters(files[2][1]) == ["a", "b", "d", "passthrough"]
     assert proxy.file("cds.yaml") == s3.objects["mesh/cds.yaml"]
+
+
+def test_a_service_created_again_or_back_from_no_tasks_waits_for_its_routing_again(s3, monkeypatch):
+    """The status snapshot's edsAt is when the service's eds shard was last written. The shard goes with its
+    service and is rewritten whenever its tasks change, so a name created again, or a service whose tasks all
+    went and came back, starts a fresh wait (GET /services: READY SIDECAR_POLL_SECONDS after edsAt)."""
+    clock, written_at, seen = [100], {}, []
+    monkeypatch.setattr(transformer, "datetime", types.SimpleNamespace(now=lambda tz=None: clock[0]))
+    put = s3.put_object
+    monkeypatch.setattr(s3, "put_object", lambda **kw: written_at.__setitem__(kw["Key"], clock[0]) or put(**kw))
+    monkeypatch.setattr(transformer.aws_io, "list_objects", lambda bucket, prefix: {
+        k: (md5(v), written_at.get(k)) for k, v in s3.objects.items() if k.startswith(prefix)})
+    monkeypatch.setattr(transformer.status_snapshot, "write",
+                        lambda bucket, cluster, endpoints, eds: seen.append(({n: len(t) for n, t in endpoints.items()}, eds)))
+    steps = [(MESH, TASKS), (MESH, TASKS), ({"b": service(), "c": service()}, TASKS), (MESH, TASKS),
+             (MESH, {**TASKS, "a": []}), (MESH, TASKS)]
+    for when, (services, tasks) in zip((100, 150, 200, 300, 400, 500), steps):
+        clock[0] = when
+        run(monkeypatch, s3, services=services, tasks=tasks)
+    a = [(endpoints.get("a"), eds.get("a")) for endpoints, eds in seen]
+    assert a == [(1, 100), (1, 100), (None, None), (1, 300), (0, 400), (1, 500)]

@@ -197,10 +197,11 @@ export class MeshControlPlane extends Construct {
       actions: ['servicediscovery:ListServices', 'servicediscovery:GetNamespace', 'servicediscovery:DiscoverInstances'],
       resources: ['*'],
     }));
-    // To leave out the tasks ECS is stopping. Only this cluster's tasks.
+    // To leave out the tasks ECS is stopping, and to count every service's
+    // tasks for the status snapshot the service API reads. Only this cluster's.
     transformerFn.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
-      actions: ['ecs:DescribeTasks'],
+      actions: ['ecs:DescribeTasks', 'ecs:ListServices', 'ecs:DescribeServices'],
       resources: ['*'],
       conditions: { ArnEquals: { 'ecs:cluster': props.clusterArn } },
     }));

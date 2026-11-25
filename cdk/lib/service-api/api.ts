@@ -85,9 +85,10 @@ export class MeshServiceApi extends Construct {
     fn.node.addDependency(templates);
     props.registryTable.grantReadData(fn);
     // From the xDS bucket only the templates (CloudFormation reads them as this
-    // role) and each service's endpoints, which say when a new service is routed.
+    // role) and the transformer's status snapshot: task counts, and when a new
+    // service is routed.
     props.xdsBucket.grantRead(fn, 'service-api/*');
-    props.xdsBucket.grantRead(fn, 'mesh/xds/services/*');
+    props.xdsBucket.grantRead(fn, 'mesh/status/*');
     // POST writes a service's row before it starts the stack.
     fn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
@@ -151,6 +152,11 @@ export class MeshServiceApi extends Construct {
       'servicediscovery:ListTagsForResource',
       'logs:DescribeLogGroups',
     ], ['*']);
+    // ECS::Service's handler describes the cluster a service goes in.
+    allow(['ecs:DescribeClusters'], [stack.formatArn({
+      service: 'ecs', resource: 'cluster', resourceName: props.mesh.clusterName,
+      arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
+    })]);
     // Only the ECS services and log groups the templates name: service-<name>
     // in the mesh's cluster, and /ecs/<meshDomain>/<name>.
     allow(['ecs:CreateService', 'ecs:DeleteService', 'ecs:UpdateService'], [stack.formatArn({
@@ -239,7 +245,9 @@ export class MeshServiceApi extends Construct {
       runtime: lambda.Runtime.PYTHON_3_11,
       handler: 'graph.handler',
       code,
-      timeout: cdk.Duration.seconds(10),
+      // A new container lists every task and reads every Envoy: 7-10 s at
+      // ~250 services and ~800 tasks. API Gateway waits 29 s.
+      timeout: cdk.Duration.seconds(25),
       memorySize: 1024,
       vpc: props.vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
