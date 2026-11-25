@@ -21,8 +21,6 @@ cloudmap = boto3.client("servicediscovery", config=Config(retries={"mode": "adap
 ecs = boto3.client("ecs")
 s3 = boto3.client("s3")
 
-# The port the CDK app gives a service when none is set (DEFAULT_APP_PORT).
-DEFAULT_APP_PORT = 8080
 # Cloud Map calls are independent and network-bound, so a few run side by side.
 # More at once is a burst, which is what Cloud Map throttles.
 POOL_SIZE = 8
@@ -66,6 +64,9 @@ _listed = {"at": float("-inf"), "namespace": None, "names": []}
 def discover_endpoints(namespace_id, names, cluster):
     """{service: [{"ip", "port", "az"}, ...]}: the tasks ECS registers in Cloud Map, less those it is stopping.
 
+    A task's port is None unless Cloud Map has one: ECS registers a port only
+    for a service registry with a container port, and the mesh's have none.
+
     The tasks come from DiscoverInstances, Cloud Map's lookup API, which has a
     far larger request budget than ListInstances and doesn't share it with
     the calls ECS registers and deregisters tasks with."""
@@ -85,7 +86,7 @@ def discover_endpoints(namespace_id, names, cluster):
             if attributes.get("AWS_INSTANCE_IPV4"):
                 tasks.append((instance["InstanceId"], {
                     "ip": attributes["AWS_INSTANCE_IPV4"],
-                    "port": int(attributes.get("AWS_INSTANCE_PORT", DEFAULT_APP_PORT)),
+                    "port": int(attributes["AWS_INSTANCE_PORT"]) if "AWS_INSTANCE_PORT" in attributes else None,
                     "az": attributes.get("AVAILABILITY_ZONE", "unknown"),
                 }))
         # DiscoverInstances answers in no fixed order, and eds.yaml is rewritten

@@ -169,3 +169,10 @@ def test_the_rest_of_a_pass_reuses_the_service_list(aws):
     aws({"a": ["t1"], "a-load": ["t2"]}, {"t1": RUNNING, "t2": RUNNING})
     aws_io.discover_endpoints("ns", ["a"], CLUSTER)
     assert sorted(aws_io.namespace_names("ns")) == ["a", "a-load"] and aws_io.cloudmap.listed == 1
+
+
+def test_a_task_with_no_port_in_cloud_map_has_none(aws, monkeypatch):
+    aws({"x": ["t1"]}, {"t1": RUNNING})
+    monkeypatch.setattr(aws_io.cloudmap, "discover_instances", lambda **_: {"Instances": [
+        {"InstanceId": "t1", "Attributes": {"AWS_INSTANCE_IPV4": "10.0.0.1", "AVAILABILITY_ZONE": "us-west-2a"}}]})
+    assert aws_io.discover_endpoints("ns-1", ["x"], CLUSTER)["x"] == [{"ip": "10.0.0.1", "port": None, "az": "us-west-2a"}]

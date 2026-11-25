@@ -194,6 +194,15 @@ def test_the_shards_are_written_at_most_once_a_second(s3, monkeypatch, slept):
     assert slept == [pytest.approx(0.7)]
 
 
+def test_a_task_listens_on_its_service_s_port_when_cloud_map_has_none(s3, monkeypatch):
+    """ECS registers no AWS_INSTANCE_PORT for the mesh's services, so a
+    service created with --port 9000 must get 9000 endpoints, not 8080."""
+    run(monkeypatch, s3, {"x": {**service(), "port": 9000}}, {"x": [{"ip": "10.0.0.6", "port": None, "az": "us-west-2a"}]})
+    for key in ("mesh/eds.yaml", f"{XDS}/services/x/eds.yaml"):
+        lb = yaml.safe_load(s3.objects[key])["resources"][0]["endpoints"][0]["lb_endpoints"][0]
+        assert lb["endpoint"]["address"]["socket_address"] == {"address": "10.0.0.6", "port_value": 9000}, key
+
+
 def test_the_registry_row_s_depends_on_is_read():
     item = {"name": {"S": "a"}, "port": {"N": "8080"}, "dependsOn": {"L": [{"S": "b"}]}}
     other = {"name": {"S": "b"}, "port": {"N": "8080"}}
