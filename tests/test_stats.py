@@ -4,8 +4,9 @@ What reads them:
   graph.py:52-54           STAT, off each Envoy's /stats (requests, 4xx/5xx, latency, zone routing)
   metrics.py:76-123        CloudWatch SEARCHes (the node and edge views, every caller and zone pair)
   cdk/lib/mesh/dashboard.ts:54-74   each service's CloudWatch dashboard
-  team/p99-lab.md          the diagnostics that proved the ALB idle-timeout race
-                           ("ALB-path dropped requests"), kept for the next one
+  DIAGNOSTICS below        the stats read through /stats to diagnose the ALB
+                           idle-timeout race (dropped requests on the ALB path),
+                           kept for the next 503 or p99 investigation
 replicas.py reads /clusters, whose per-host counts are not stats, so the list
 leaves it alone. No alarm reads Envoy's metrics (the mesh's 4 alarms are ECS
 capacity), and the probes and load tests time themselves in Fortio.
@@ -119,8 +120,8 @@ def test_every_cloudwatch_metric_read_comes_from_a_kept_stat(source, monkeypatch
             assert kept(name), f"{metric} reads {name}, which bootstrap-extra.yaml drops"
 
 
-# What the next 503 or p99 investigation reads through /stats: p99-lab's list
-# (2026-11-24), every one read in the work that proved the ALB idle-timeout race.
+# What the next 503 or p99 investigation reads through /stats: every stat read
+# in the work that proved the ALB idle-timeout race.
 DIAGNOSTICS = [f"cluster.{CLUSTER}.{stat}" for stat in (
     "upstream_cx_total", "upstream_cx_destroy", "upstream_cx_destroy_local", "upstream_cx_destroy_remote",
     "upstream_cx_destroy_local_with_active_rq", "upstream_cx_destroy_remote_with_active_rq", "upstream_cx_close_notify",

@@ -22,13 +22,14 @@ stats_config:
             # circuit breakers.
             -   safe_regex:
                     regex: '^cluster\.[^.]+\.(upstream_rq_(total|time|active|4xx|5xx)|upstream_cx_(active|connect_fail)|membership_healthy|lb_zone_routing_(all_directly|sampled|cross_zone)|circuit_breakers\.default\.(rq|rq_pending|cx)_open)$'
-            # Each upstream, for the next 503 or p99 investigation (p99-lab's
-            # list, 2026-11-24, read through /stats): how connections open and
-            # end (UC: destroy_remote_with_active_rq; UF: connect_fail,
-            # connect_timeout, pending_failure_eject; UH: none_healthy), how long
-            # they live and what they carry, requests completed, waiting and
-            # overflowed (UO), timed out (UT), reset and retried (URX), and the
-            # 503s apart from a balancer's 502s and 504s. /clusters has the hosts.
+            # Each upstream, for the next 503 or p99 investigation (the stats
+            # that diagnosed the ALB idle-timeout race, read through /stats):
+            # how connections open and end (UC: destroy_remote_with_active_rq;
+            # UF: connect_fail, connect_timeout, pending_failure_eject; UH:
+            # none_healthy), how long they live and what they carry, requests
+            # completed, waiting and overflowed (UO), timed out (UT), reset and
+            # retried (URX), and the 503s apart from a balancer's 502s and 504s.
+            # /clusters has the hosts.
             # A counter or histogram reaches CloudWatch only once it has counted
             # something.
             -   safe_regex:
