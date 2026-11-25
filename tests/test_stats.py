@@ -144,12 +144,25 @@ def test_the_diagnostics_an_investigation_reads_are_kept():
     assert not kept(f"cluster.{CLUSTER}.membership_total") and not kept(f"cluster.{CLUSTER}.membership_change")
 
 
+def test_envoy_s_verdict_on_each_config_file_is_kept():
+    """refresh.py assembles cds.yaml and rds.yaml itself, so a file Envoy
+    rejects has to show in /stats and CloudWatch, not only in Envoy's log."""
+    names = set(_fixture())
+    for manager in ("cluster_manager.cds", "listener_manager.lds", "http.mesh_http.rds.egress_route"):
+        for verdict in ("success", "rejected", "failure"):
+            assert f"{manager}.update_{verdict}" in names and kept(f"{manager}.update_{verdict}")
+    for verdict in ("rejected", "failure"):
+        assert kept(f"cluster.{CLUSTER}.update_{verdict}")
+    # One per endpoints change of every cluster: too many series for what it says.
+    assert not kept(f"cluster.{CLUSTER}.update_success") and not kept(f"cluster.{CLUSTER}.update_attempt")
+
+
 def test_the_stats_nothing_reads_are_dropped():
     names = _fixture()
     dropped = [name for name in names if not kept(name)]
-    # 288 stats for one upstream and the proxy itself; the readers and the
-    # diagnostics need under 60.
-    assert len(names) - len(dropped) <= 60
+    # 288 stats for one upstream and the proxy itself; the readers, the
+    # diagnostics and Envoy's verdicts on its config files need under 70.
+    assert len(names) - len(dropped) <= 70
     for name in (f"cluster.{CLUSTER}.membership_degraded", f"cluster.{CLUSTER}.upstream_rq_200",
                  f"cluster.{CLUSTER}.upstream_cx_rx_bytes_total", f"cluster.{CLUSTER}.external.upstream_rq_5xx",
                  f"cluster.{CLUSTER}.zone.us-west-2a.us-west-2a.upstream_rq_time", "server.live",

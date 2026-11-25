@@ -47,3 +47,13 @@ stats_config:
                     regex: '^server\.(memory_allocated|uptime|concurrency|(main_thread|worker_[0-9]+)\.watchdog_miss)$'
             # How many clusters it holds, which is what its memory follows.
             -   exact: cluster_manager.active_clusters
+            # Whether Envoy took the files refresh.py wrote: each update of the
+            # clusters, the listener and the routes that it applied, rejected
+            # or failed to read.
+            -   safe_regex:
+                    regex: '^(cluster_manager\.cds|listener_manager\.lds|http\.mesh_http\.rds\.egress_route)\.update_(success|rejected|failure)$'
+            # And each cluster's endpoints file it rejected or failed to read.
+            # Not its successes: there is one for every endpoints change of
+            # every cluster, and a counter reaches CloudWatch once it counts.
+            -   safe_regex:
+                    regex: '^cluster\.[^.]+\.update_(rejected|failure)$'
