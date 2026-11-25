@@ -55,7 +55,9 @@ export class MeshServiceApi extends Construct {
       prune: false,
     });
 
-    const code = lambda.Code.fromAsset(apiDir, { exclude: ['*-template.json'] });
+    // Not local test runs' bytecode either, which would change the asset's
+    // hash, and so update the functions, with no change to their code.
+    const code = lambda.Code.fromAsset(apiDir, { exclude: ['*-template.json', '__pycache__', '*.pyc'] });
     const fn = new lambda.Function(this, 'Handler', {
       runtime: lambda.Runtime.PYTHON_3_11,
       handler: 'handler.handler',

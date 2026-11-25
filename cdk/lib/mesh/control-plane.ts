@@ -160,6 +160,8 @@ export class MeshControlPlane extends Construct {
       runtime: lambda.Runtime.PYTHON_3_11,
       handler: 'transformer.handler',
       code: lambda.Code.fromAsset(path.join(projectRoot, 'xds-transformer'), {
+        // Local test runs' bytecode would change the asset with no change to the code.
+        exclude: ['__pycache__', '*.pyc'],
         bundling: {
           image: lambda.Runtime.PYTHON_3_11.bundlingImage,
           command: [
