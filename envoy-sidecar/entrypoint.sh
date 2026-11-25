@@ -2,7 +2,7 @@
 # Starts Envoy, as a sidecar (SIDECAR=1, the default) or as the edge proxy (SIDECAR=0).
 #
 #   1. Interception: iptables hands Envoy every outbound connection (sidecar only)
-#   2. Bootstrap:    fetch the four files (cds/eds/lds/rds) from S3 and point Envoy at them
+#   2. Bootstrap:    fetch this proxy's config from S3 (refresh.py) and point Envoy at its files
 #   3. Start:        keep the files current in the background, and run Envoy
 #
 # Needs SERVICE_NAME, S3_BUCKET and AWS_REGION.
@@ -108,10 +108,14 @@ EOF
 python3 /usr/local/bin/refresh.py &
 
 # The admin interface and its read-only view are the same for every proxy, so
-# they live in admin.yaml, and Envoy merges that into the bootstrap. Anything
-# else every proxy's bootstrap needs (a stats inclusion list, say) goes in
-# bootstrap-extra.yaml beside it, under top-level keys of its own, and is
-# merged the same way. The image ships none.
+# they live in admin.yaml, and Envoy merges that into the bootstrap. The rest
+# every proxy's bootstrap shares goes in bootstrap-extra.yaml beside it, which
+# the image ships with the stats inclusion list, and is merged the same way.
+# The two files are read as one YAML document, so bootstrap-extra.yaml must not
+# repeat admin.yaml's top-level keys (admin, static_resources). A key that
+# envoy.yaml above also sets, such as stats_config, is merged field by field
+# into envoy.yaml's, not put in its place. Without the file, Envoy runs on
+# admin.yaml alone.
 EXTRA="${CONFIG_DIR}/bootstrap-extra.yaml"
 [ -f "${EXTRA}" ] || EXTRA=/dev/null
 exec envoy -c "${CONFIG_DIR}/envoy.yaml" --config-yaml "$(cat "${CONFIG_DIR}/admin.yaml" "${EXTRA}")"
