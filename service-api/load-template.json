@@ -517,7 +517,17 @@
         "ExecutionRoleArn": {
           "Ref": "MeshexecutionRoleArn"
         },
-        "Family": "MeshLoadTemplateServiceTaskDefBEAF4ECC",
+        "Family": {
+          "Fn::Join": [
+            "-",
+            [
+              "mesh-load",
+              {
+                "Ref": "Target"
+              }
+            ]
+          ]
+        },
         "NetworkMode": "awsvpc",
         "RequiresCompatibilities": [
           "EC2"

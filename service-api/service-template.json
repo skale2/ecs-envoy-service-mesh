@@ -405,7 +405,17 @@
         "ExecutionRoleArn": {
           "Ref": "MeshexecutionRoleArn"
         },
-        "Family": "MeshServiceTemplateServiceTaskDef1081AC2C",
+        "Family": {
+          "Fn::Join": [
+            "-",
+            [
+              "mesh-svc",
+              {
+                "Ref": "ServiceName"
+              }
+            ]
+          ]
+        },
         "NetworkMode": "awsvpc",
         "RequiresCompatibilities": [
           "EC2"

@@ -66,6 +66,8 @@ export class ServiceStack extends cdk.Stack {
       desiredCount: desiredCount.valueAsNumber,
       proxy: props?.proxy,
       revision: revision.valueAsString,
+      // mesh-svc-<name>, the stack's own name: one family per service.
+      family: cdk.Fn.join('-', ['mesh-svc', serviceName.valueAsString]),
       // More only for a busy service.
       containerCpu: containerCpuParameter(this, (props?.proxy ?? 'envoy') === 'envoy'),
     });

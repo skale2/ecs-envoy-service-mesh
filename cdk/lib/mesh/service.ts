@@ -48,6 +48,14 @@ export interface MeshServiceProps {
   /** The change this deploy makes, recorded on the service's registry row. */
   revision?: string;
   /**
+   * The task definition's family. ECS takes only a few new revisions of one
+   * family at once, so a stack the API creates gets a family of its own: in
+   * a single shared family, a room's creates at once fail with "Too many
+   * concurrent attempts to create a new revision". Default: CDK's, from the
+   * construct path.
+   */
+  family?: string;
+  /**
    * CPU units the app container and the Envoy sidecar each reserve, 1:1,
    * since Envoy works as hard as the app. Default 256.
    */
@@ -154,6 +162,7 @@ function addTaskDefinition(
   const cpu = props.containerCpu ?? DEFAULT_CONTAINER_CPU;
   const logging = serviceLogs(scope, mesh, name);
   const taskDef = new ecs.Ec2TaskDefinition(scope, 'TaskDef', {
+    family: props.family,
     networkMode: ecs.NetworkMode.AWS_VPC,
     executionRole: importRole(scope, 'ExecRole', mesh.executionRoleArn),
     taskRole: importRole(scope, 'TaskRole', mesh.taskRoleArn),

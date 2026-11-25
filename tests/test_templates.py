@@ -91,3 +91,24 @@ def test_the_task_definition_names_its_log_group_without_waiting_for_it(template
     assert group[0] not in json.dumps(td)
     for c in td["Properties"]["ContainerDefinitions"]:
         assert c["LogConfiguration"]["Options"]["awslogs-group"] == group[1]["Properties"]["LogGroupName"]
+
+
+# The stack names the API creates (service-api/handler.py), and the parameter
+# each template's name comes from.
+FAMILY_OF = {"service-template.json": ("mesh-svc", "ServiceName"), "nlb-service-template.json": ("mesh-svc", "ServiceName"),
+             "alb-service-template.json": ("mesh-svc", "ServiceName"), "load-template.json": ("mesh-load", "Target")}
+
+
+@pytest.mark.parametrize("template", TEMPLATES)
+def test_each_stack_s_task_definition_has_a_family_of_its_own(template):
+    """ECS takes only a few concurrent new revisions of one family, so a room's
+    creates into a single shared family failed (CREATE_FAILED, "Too many
+    concurrent attempts"). Each stack's family is its own name."""
+    prefix, parameter = FAMILY_OF[template]
+    _, td = task_definition(template)
+    assert td["Properties"]["Family"] == {"Fn::Join": ["-", [prefix, {"Ref": parameter}]]}
+
+
+def test_the_families_are_the_api_s_stack_names():
+    handler = open(os.path.join(HERE, "..", "service-api", "handler.py")).read()
+    assert 'f"mesh-svc-{name}"' in handler and 'f"mesh-load-{target}"' in handler

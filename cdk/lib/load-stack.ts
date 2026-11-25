@@ -39,6 +39,8 @@ export class LoadStack extends cdk.Stack {
       }).valueAsNumber,
       appImage: param('ImageUri', { type: 'String' }),
       routable: false,
+      // mesh-load-<target>, the stack's own name: one family per load test.
+      family: cdk.Fn.join('-', ['mesh-load', target]),
       // A generator works its Fortio and its Envoy in step with its TPS, so the
       // API sizes this from it (_generator_cpu in service-api/handler.py).
       containerCpu: containerCpuParameter(this, true),
