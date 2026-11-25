@@ -712,6 +712,15 @@ def test_a_create_still_throttled_at_the_deadline_is_a_429_and_leaves_no_row(mes
     assert clock[0] - 1000 <= handler.CFN_DEADLINE_SECONDS
 
 
+# In a burst of 195 creates, a POST /services that spent all of a 20 s retry
+# budget answered in up to 25.9 s: the rest of the request took up to 5.9 s.
+REST_OF_A_CREATE_SECONDS = 25.9 - 20
+
+
+def test_a_create_that_spends_its_whole_retry_budget_still_answers_well_inside_api_gateway_s_29_s():
+    assert handler.CFN_DEADLINE_SECONDS + REST_OF_A_CREATE_SECONDS <= 29 - 5
+
+
 def test_a_throttled_delete_or_scale_is_tried_again_then_is_a_429_that_changes_nothing(mesh, monkeypatch, clock):
     ready_service(mesh, tasks=1)
     for method, body, call in (("DELETE", None, "delete_stack"), ("PATCH", {"tasks": 2}, "update_stack")):
