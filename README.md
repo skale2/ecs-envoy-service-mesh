@@ -76,6 +76,12 @@ A sidecar keeps each request in its own Availability Zone as far as the upstream
 
 ## Quick Start
 
+The commands in this README use us-west-2. Set the Region before you start: otherwise the CDK app deploys to your AWS CLI's default Region, or us-east-1 if there is none. For another Region, use it in the commands below too, and set `MESH_REGION` for `scripts/mesh.sh`.
+
+```bash
+export AWS_REGION=us-west-2
+```
+
 The hosts are c7i.xlarge, and each awsvpc task needs a network interface of its own. ENI trunking is what lets a host hold 7 tasks of the default size rather than 3, and ECS uses it only if the account has opted in before the hosts launch. Opt in once per account and Region:
 
 ```bash
@@ -278,15 +284,19 @@ Splitting the same load across more generators doesn't change the tail, so the g
 │       ├── mesh-stack.ts             demo stack: VPC, mesh, two services, the API, a bastion
 │       ├── service-stack.ts          per-service template (POST /services)
 │       ├── load-stack.ts             per-load-test template (POST /load)
+│       ├── container-cpu.ts          the templates' ContainerCpu parameter
 │       ├── service-api/api.ts        API Gateway + the service API's Lambda functions
 │       └── mesh/
 │           ├── mesh.ts               the mesh: ECS cluster and hosts, control plane, edge proxy
 │           ├── service.ts            MeshService: a service's app, sidecar, and registry row
 │           ├── dashboard.ts          a CloudWatch dashboard per service, from Envoy's own stats
 │           ├── nlb-front-door.ts     the NLB in front of a service with no sidecar
+│           ├── alb-front-door.ts     the ALB in front of one, the other comparison
 │           ├── control-plane.ts      Cloud Map, Route 53, the xDS bucket, the registry, the transformer
 │           ├── edge-proxy.ts         the edge NLB and its standalone Envoy
 │           ├── registry-entry.ts     a registry row as a CloudFormation resource
+│           ├── constants.ts          ports, CPU and image constants shared by the mesh
+│           ├── index.ts              what the mesh construct library exports
 │           └── ref.ts                what a service needs from the mesh, shared through SSM
 ├── xds-transformer/                  the control plane (Python Lambda)
 │   ├── transformer.py                the Lambda: derives the mesh's shards and manifests
@@ -295,6 +305,7 @@ Splitting the same load across more generators doesn't change the tail, so the g
 ├── envoy-sidecar/                    one image for the sidecar and the edge proxy
 │   ├── entrypoint.sh                 iptables, then the bootstrap, then Envoy
 │   ├── admin.yaml                    the loopback admin interface and its read-only view
+│   ├── bootstrap-extra.yaml          the stats Envoy keeps, merged into every bootstrap
 │   ├── refresh.py                    keeps this proxy's files in step with its manifest
 │   └── Dockerfile
 ├── service-api/                      REST entrypoint (Python Lambda)
@@ -304,6 +315,7 @@ Splitting the same load across more generators doesn't change the tail, so the g
 │   ├── replicas.py                   GET /services/{name}/replicas: requests per replica, from every caller's Envoy
 │   ├── metrics.py                    GET /services/{name}/metrics[/{target}]: Envoy's stats as time series
 │   └── *-template.json               templates synthesized by bin/templates.ts
+├── tests/                            unit tests (python3 -m pytest tests/), with captured Envoy output
 ├── scripts/mesh.sh                   the `mesh` command
 └── sample-services/
     ├── demo/                         Go sample app

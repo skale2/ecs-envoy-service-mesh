@@ -157,7 +157,7 @@ export class Mesh extends Construct {
     // 1. CRITICAL: IMDSv2 enforced (requireImdsv2: true) — prevents SSRF-based
     //    credential theft by requiring token-based metadata requests.
     //    Validate: `curl http://169.254.169.254/latest/meta-data/` without token fails.
-    // 2. HIGH: Security groups restrict network access (see clusterSg/taskSg above).
+    // 2. HIGH: Security groups restrict network access (see clusterSg above, taskSg below).
     //    Validate: verify only expected ports are reachable from outside the VPC.
     // 3. MEDIUM: Instance role scoped to ECS + SSM only — no broad admin access.
     const instanceRole = new iam.Role(this, 'InstanceRole', {
