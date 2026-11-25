@@ -236,3 +236,20 @@ def test_a_test_mid_replace_is_not_deleted_but_asked_again(monkeypatch, status, 
     assert cfn.deleted == ([] if code == 409 else ["mesh-load-mx-a"])
     if code == 409:
         assert "try again in a minute" in json.loads(resp["body"])["error"]
+
+
+
+def test_a_throttled_load_delete_or_replace_is_a_429(api, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(handler.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(handler.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    cfn = FakeCfn("CREATE_COMPLETE")
+
+    def throttled(**kw):
+        raise ClientError({"Error": {"Code": "Throttling", "Message": "Rate exceeded"}}, "UpdateStack")
+    cfn.update_stack = cfn.delete_stack = throttled
+    monkeypatch.setattr(handler, "cfn", cfn)
+    for method, body in (("POST", {"tps": 100}), ("DELETE", None)):  # a replace, then a delete
+        resp = handler.handler({"httpMethod": method, "resource": "/load/{target}", "pathParameters": {"target": "mx-a"},
+                                "body": json.dumps(body) if body else None}, None)
+        assert resp["statusCode"] == 429 and "try again" in json.loads(resp["body"])["error"], method

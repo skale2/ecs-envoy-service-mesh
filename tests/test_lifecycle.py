@@ -700,7 +700,7 @@ def test_a_throttled_create_is_tried_again_and_goes_through(mesh, monkeypatch, c
         return real(**kw)
     monkeypatch.setattr(mesh.cfn, "create_stack", create_after_three_refusals)
     assert api("POST", "one")[0] == 202
-    assert row(mesh)["status"] == "CREATING" and clock[0] - 1000 < handler.CREATE_DEADLINE_SECONDS
+    assert row(mesh)["status"] == "CREATING" and clock[0] - 1000 < handler.CFN_DEADLINE_SECONDS
 
 
 def test_a_create_still_throttled_at_the_deadline_is_a_429_and_leaves_no_row(mesh, monkeypatch, clock):
@@ -709,7 +709,26 @@ def test_a_create_still_throttled_at_the_deadline_is_a_429_and_leaves_no_row(mes
     monkeypatch.setattr(mesh.cfn, "create_stack", always_throttled)
     code, out = api("POST", "one")
     assert code == 429 and "try again" in out["error"] and row(mesh) is None
-    assert clock[0] - 1000 <= handler.CREATE_DEADLINE_SECONDS
+    assert clock[0] - 1000 <= handler.CFN_DEADLINE_SECONDS
+
+
+def test_a_throttled_delete_or_scale_is_tried_again_then_is_a_429_that_changes_nothing(mesh, monkeypatch, clock):
+    ready_service(mesh, tasks=1)
+    for method, body, call in (("DELETE", None, "delete_stack"), ("PATCH", {"tasks": 2}, "update_stack")):
+        real, refusals = getattr(mesh.cfn, call), [2]
+
+        def twice_throttled(*a, real=real, refusals=refusals, **kw):
+            if refusals[0]:
+                refusals[0] -= 1
+                raise throttled()
+            return real(*a, **kw)
+        monkeypatch.setattr(mesh.cfn, call, lambda **kw: (_ for _ in ()).throw(throttled()))
+        code, out = api(method, "one", body)
+        assert code == 429 and "try again" in out["error"], method
+        assert mesh.cfn.stacks["mesh-svc-mx-a"]["StackStatus"] == "CREATE_COMPLETE" and row(mesh)["status"] == "READY"
+        monkeypatch.setattr(mesh.cfn, call, twice_throttled)
+        assert api(method, "one", body)[0] == 202, method
+        stack_says(mesh, "UPDATE_COMPLETE" if method == "PATCH" else "CREATE_COMPLETE")
 
 
 def test_any_other_create_error_is_not_retried(mesh, monkeypatch, clock):

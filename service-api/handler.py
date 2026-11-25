@@ -107,12 +107,30 @@ class Busy(Exception):
     """AWS is throttling a call the request needs: try again in a few seconds (429)."""
 
 
-# CloudFormation takes 2 CreateStack calls a second per account, so a room's
-# creates at once are throttled. Past the client's own retries, a create keeps
-# trying, backing off, until this long has passed, inside API Gateway's 29 s,
-# and then tells the caller to try again.
-CREATE_DEADLINE_SECONDS = 20
+# CloudFormation takes only a couple of CreateStack, UpdateStack and
+# DeleteStack calls a second per account, so a room's changes at once are
+# throttled. Past the client's own retries, each keeps trying, backing off,
+# until this long has passed, inside API Gateway's 29 s, and then tells the
+# caller to try again.
+CFN_DEADLINE_SECONDS = 20
 THROTTLED = {"Throttling", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"}
+
+
+def _cfn_write(call, **kwargs):
+    """A CloudFormation create, update or delete, tried again while it is
+    throttled, until CFN_DEADLINE_SECONDS; then Busy (429). Any other error
+    is raised at once."""
+    deadline, wait = time.monotonic() + CFN_DEADLINE_SECONDS, 0.5
+    while True:
+        try:
+            return call(**kwargs)
+        except ClientError as e:
+            if e.response["Error"]["Code"] not in THROTTLED:
+                raise
+            if time.monotonic() + 2 * wait > deadline:
+                raise Busy("CloudFormation is busy with other stacks; try again in a few seconds") from e
+            time.sleep(wait + random.uniform(0, wait))
+            wait = min(2 * wait, 4)
 
 
 def _resp(code, body):
@@ -144,24 +162,16 @@ def _create_stack(stack_name, template_url, **params):
     stacks are kept (OnFailure=DO_NOTHING) so their events can be read;
     deleting the service or load test cleans them up.
     """
-    deadline, wait = time.monotonic() + CREATE_DEADLINE_SECONDS, 0.5
-    while True:
-        try:
-            return cfn.create_stack(
-                StackName=stack_name,
-                TemplateURL=template_url,
-                Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()],
-                OnFailure="DO_NOTHING",
-            )["StackId"]
-        except cfn.exceptions.AlreadyExistsException:
-            return None
-        except ClientError as e:
-            if e.response["Error"]["Code"] not in THROTTLED:
-                raise
-            if time.monotonic() + 2 * wait > deadline:
-                raise Busy("CloudFormation is busy creating other stacks; try again in a few seconds") from e
-            time.sleep(wait + random.uniform(0, wait))
-            wait = min(2 * wait, 4)
+    try:
+        return _cfn_write(
+            cfn.create_stack,
+            StackName=stack_name,
+            TemplateURL=template_url,
+            Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()],
+            OnFailure="DO_NOTHING",
+        )["StackId"]
+    except cfn.exceptions.AlreadyExistsException:
+        return None
 
 
 def _stack(stack_name):
@@ -494,7 +504,7 @@ def _update_stack(name, row, changes):
     params = [{"ParameterKey": k, "UsePreviousValue": True} for k in current if k in declared and k not in new]
     params += [{"ParameterKey": k, "ParameterValue": str(v)} for k, v in new.items()]
     try:
-        cfn.update_stack(StackName=stack["StackName"], TemplateURL=template, Parameters=params)
+        _cfn_write(cfn.update_stack, StackName=stack["StackName"], TemplateURL=template, Parameters=params)
     except cfn.exceptions.ClientError as e:
         message = e.response["Error"]["Message"]
         if "IN_PROGRESS" in message or "can not be updated" in message:
@@ -537,7 +547,7 @@ def delete_service(name):
         # No stack: it never existed, or it is declared in CDK, where its
         # resources live in the mesh stack and this API can't remove them.
         return _resp(404, {"error": f"service '{name}' is not managed by this API"})
-    cfn.delete_stack(StackName=f"mesh-svc-{name}")
+    _cfn_write(cfn.delete_stack, StackName=f"mesh-svc-{name}")
     return _resp(202, {"name": name, "status": "DELETING"})
 
 
@@ -1064,8 +1074,8 @@ def _replace_load(target, params, summary):
     try:
         kept = [{"ParameterKey": p["ParameterKey"], "UsePreviousValue": True} for p in stack["Parameters"]
                 if p["ParameterKey"] not in params]  # e.g. ViaEdge, which this API doesn't set
-        cfn.update_stack(StackName=stack["StackId"], TemplateURL=LOAD_TEMPLATE_URL,
-                         Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()] + kept)
+        _cfn_write(cfn.update_stack, StackName=stack["StackId"], TemplateURL=LOAD_TEMPLATE_URL,
+                   Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()] + kept)
     except cfn.exceptions.ClientError as e:
         if "No updates are to be performed" not in str(e):
             raise
@@ -1133,7 +1143,7 @@ def delete_load(target):
     if stack["StackStatus"].startswith("UPDATE") and stack["StackStatus"].endswith("_IN_PROGRESS"):
         # CloudFormation refuses to delete a stack mid-update, as just after a replace.
         return _resp(409, {"error": f"the load test against '{target}' is changing; try again in a minute"})
-    cfn.delete_stack(StackName=f"mesh-load-{target}")
+    _cfn_write(cfn.delete_stack, StackName=f"mesh-load-{target}")
     return _resp(202, {"target": target, "status": "STOPPING"})
 
 
