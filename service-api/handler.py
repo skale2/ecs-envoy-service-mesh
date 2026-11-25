@@ -43,6 +43,7 @@ one of its tasks; the API shows that one READY once ECS runs a task of it.
 import json
 import math
 import os
+import random
 import re
 import time
 import uuid
@@ -100,6 +101,18 @@ class BadRequest(Exception):
     pass
 
 
+class Busy(Exception):
+    """AWS is throttling a call the request needs: try again in a few seconds (429)."""
+
+
+# CloudFormation takes 2 CreateStack calls a second per account, so a room's
+# creates at once are throttled. Past the client's own retries, a create keeps
+# trying, backing off, until this long has passed, inside API Gateway's 29 s,
+# and then tells the caller to try again.
+CREATE_DEADLINE_SECONDS = 20
+THROTTLED = {"Throttling", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"}
+
+
 def _resp(code, body):
     return {
         "statusCode": code,
@@ -129,15 +142,24 @@ def _create_stack(stack_name, template_url, **params):
     stacks are kept (OnFailure=DO_NOTHING) so their events can be read;
     deleting the service or load test cleans them up.
     """
-    try:
-        return cfn.create_stack(
-            StackName=stack_name,
-            TemplateURL=template_url,
-            Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()],
-            OnFailure="DO_NOTHING",
-        )["StackId"]
-    except cfn.exceptions.AlreadyExistsException:
-        return None
+    deadline, wait = time.monotonic() + CREATE_DEADLINE_SECONDS, 0.5
+    while True:
+        try:
+            return cfn.create_stack(
+                StackName=stack_name,
+                TemplateURL=template_url,
+                Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()],
+                OnFailure="DO_NOTHING",
+            )["StackId"]
+        except cfn.exceptions.AlreadyExistsException:
+            return None
+        except ClientError as e:
+            if e.response["Error"]["Code"] not in THROTTLED:
+                raise
+            if time.monotonic() + 2 * wait > deadline:
+                raise Busy("CloudFormation is busy creating other stacks; try again in a few seconds") from e
+            time.sleep(wait + random.uniform(0, wait))
+            wait = min(2 * wait, 4)
 
 
 def _stack(stack_name):
@@ -1117,3 +1139,5 @@ def handler(event, context):
         return _resp(400, {"error": "request body must be JSON"})
     except BadRequest as e:
         return _resp(400, {"error": str(e)})
+    except Busy as e:
+        return _resp(429, {"error": str(e)})

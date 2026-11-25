@@ -675,6 +675,55 @@ def test_envoy_s_own_cluster_names_are_refused(mesh, name):
     assert api("POST", "one", name=name)[0] == 400
 
 
+# --------------------------------------------------------------------------- CloudFormation throttling a room's creates
+
+def throttled():
+    return ClientError({"Error": {"Code": "Throttling", "Message": "Rate exceeded"}}, "CreateStack")
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """time.monotonic that a sleep moves forward, instead of sleeping."""
+    now = [1000.0]
+    monkeypatch.setattr(handler.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(handler.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    return now
+
+
+def test_a_throttled_create_is_tried_again_and_goes_through(mesh, monkeypatch, clock):
+    real, refusals = mesh.cfn.create_stack, [3]
+
+    def create_after_three_refusals(**kw):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise throttled()
+        return real(**kw)
+    monkeypatch.setattr(mesh.cfn, "create_stack", create_after_three_refusals)
+    assert api("POST", "one")[0] == 202
+    assert row(mesh)["status"] == "CREATING" and clock[0] - 1000 < handler.CREATE_DEADLINE_SECONDS
+
+
+def test_a_create_still_throttled_at_the_deadline_is_a_429_and_leaves_no_row(mesh, monkeypatch, clock):
+    def always_throttled(**kw):
+        raise throttled()
+    monkeypatch.setattr(mesh.cfn, "create_stack", always_throttled)
+    code, out = api("POST", "one")
+    assert code == 429 and "try again" in out["error"] and row(mesh) is None
+    assert clock[0] - 1000 <= handler.CREATE_DEADLINE_SECONDS
+
+
+def test_any_other_create_error_is_not_retried(mesh, monkeypatch, clock):
+    calls = []
+
+    def refuse(**kw):
+        calls.append(1)
+        raise ClientError({"Error": {"Code": "ValidationError", "Message": "bad"}}, "CreateStack")
+    monkeypatch.setattr(mesh.cfn, "create_stack", refuse)
+    with pytest.raises(ClientError):
+        api("POST", "one")
+    assert calls == [1] and row(mesh) is None
+
+
 # --------------------------------------------------------------------------- load generators' CPU
 
 @pytest.mark.parametrize("task_tps, each", [(100, 256), (500, 256), (2000, 544), (4000, 992), (20000, 2016)])
