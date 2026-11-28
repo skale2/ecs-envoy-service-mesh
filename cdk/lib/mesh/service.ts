@@ -66,6 +66,16 @@ export interface MeshServiceProps {
    * setups, to compare against.
    */
   proxy?: 'envoy' | 'nlb' | 'alb';
+  /**
+   * Give ECS the Cloud Map service's ARN built from its id, not its Arn
+   * attribute. CloudFormation resolves the attribute by reading the Cloud Map
+   * service back, a read Cloud Map throttles to about one a second per
+   * account, so in a burst of creates each ECS service waited minutes to
+   * start. The id comes with the create. Default false: CloudFormation
+   * compares template text, so the switch would update the ECS service of
+   * every stack already deployed with the attribute.
+   */
+  registryArnFromId?: boolean;
 }
 
 /**
@@ -114,7 +124,14 @@ export class MeshService extends Construct {
           subnets: cdk.Fn.split(',', mesh.privateSubnets),
         },
       },
-      serviceRegistries: [{ registryArn: cloudMap.attrArn }],
+      serviceRegistries: [{
+        registryArn: props.registryArnFromId
+          ? cdk.Stack.of(this).formatArn({
+            service: 'servicediscovery', resource: 'service', resourceName: cloudMap.ref,
+            arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
+          })
+          : cloudMap.attrArn,
+      }],
       ...(frontDoor && {
         loadBalancers: [{
           containerName: 'app',

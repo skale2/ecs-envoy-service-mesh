@@ -71,6 +71,8 @@ export class ServiceStack extends cdk.Stack {
       family: cdk.Fn.join('-', ['mesh-svc', serviceName.valueAsString]),
       // More only for a busy service.
       containerCpu: containerCpuParameter(this, (props?.proxy ?? 'envoy') === 'envoy'),
+      // A room creates these many at once.
+      registryArnFromId: true,
     });
 
     new cdk.CfnOutput(this, 'ServiceHostname', {

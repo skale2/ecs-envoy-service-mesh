@@ -109,6 +109,24 @@ def test_each_stack_s_task_definition_has_a_family_of_its_own(template):
     assert td["Properties"]["Family"] == {"Fn::Join": ["-", [prefix, {"Ref": parameter}]]}
 
 
+@pytest.mark.parametrize("template", ["service-template.json", "nlb-service-template.json", "alb-service-template.json"])
+def test_the_ecs_service_names_its_cloud_map_service_by_id_not_by_attribute(template):
+    """CloudFormation resolves a GetAtt on the Cloud Map service by reading it
+    back, and Cloud Map throttles that read to about one a second per account:
+    in a burst of creates, each ECS service waited minutes to start. Its Ref,
+    the id, comes with the create."""
+    t = json.load(open(os.path.join(HERE, "..", "service-api", template)))
+    cloud_map, = [k for k, r in t["Resources"].items() if r["Type"] == "AWS::ServiceDiscovery::Service"]
+    service, = [r for r in t["Resources"].values() if r["Type"] == "AWS::ECS::Service"]
+    arn = service["Properties"]["ServiceRegistries"][0]["RegistryArn"]
+    assert "Fn::GetAtt" not in json.dumps(arn)
+    assert arn == {"Fn::Join": ["", [
+        "arn:", {"Ref": "AWS::Partition"}, ":servicediscovery:", {"Ref": "AWS::Region"}, ":",
+        {"Ref": "AWS::AccountId"}, ":service/", {"Ref": cloud_map}]]}
+    # Still created after the Cloud Map service, as before.
+    assert cloud_map in service["DependsOn"]
+
+
 def test_the_families_are_the_api_s_stack_names():
     handler = open(os.path.join(HERE, "..", "service-api", "handler.py")).read()
     assert 'f"mesh-svc-{name}"' in handler and 'f"mesh-load-{target}"' in handler

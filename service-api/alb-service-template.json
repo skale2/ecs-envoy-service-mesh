@@ -456,9 +456,26 @@
         "ServiceRegistries": [
           {
             "RegistryArn": {
-              "Fn::GetAtt": [
-                "ServiceCloudMapService0DE797A5",
-                "Arn"
+              "Fn::Join": [
+                "",
+                [
+                  "arn:",
+                  {
+                    "Ref": "AWS::Partition"
+                  },
+                  ":servicediscovery:",
+                  {
+                    "Ref": "AWS::Region"
+                  },
+                  ":",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":service/",
+                  {
+                    "Ref": "ServiceCloudMapService0DE797A5"
+                  }
+                ]
               ]
             }
           }
