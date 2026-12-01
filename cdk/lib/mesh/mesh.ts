@@ -19,33 +19,33 @@ import { DEFAULT_APP_PORT, CLOUDWATCH_AGENT_IMAGE } from './constants';
 
 export interface MeshProps {
   /** VPC to deploy the mesh into. Must have private subnets with egress. */
-  vpc: ec2.IVpc;
+  readonly vpc: ec2.IVpc;
   /** Path to the envoy-sidecar Docker build context. */
-  envoySidecarDir: string;
+  readonly envoySidecarDir: string;
   /** Prefix for globally-named resources and the mesh DNS domain ({prefix}.mesh). */
-  prefix: string;
+  readonly prefix: string;
   /** EC2 instance type for ECS capacity. */
-  instanceType?: ec2.InstanceType;
+  readonly instanceType?: ec2.InstanceType;
   /** Minimum number of EC2 instances in the ASG. */
-  minCapacity?: number;
+  readonly minCapacity?: number;
   /** Maximum number of EC2 instances in the ASG. */
-  maxCapacity?: number;
+  readonly maxCapacity?: number;
   /**
    * How full managed scaling keeps the hosts, in percent of what the tasks
    * reserve. Below 100 keeps that share of hosts empty, so a new service
    * starts on a host that is already up instead of waiting minutes for one
    * to launch. Default 100.
    */
-  targetCapacityPercent?: number;
+  readonly targetCapacityPercent?: number;
   /** Ports the edge proxy accepts external traffic on. */
-  edgeProxyPorts?: number[];
+  readonly edgeProxyPorts?: number[];
   /**
    * A second, smaller pool of hosts for latency measurements: a non-burstable
    * instance type, empty until a service asks for it. A service's stack
    * selects it by setting its MeshcapacityProvider parameter to the SSM name
    * the mesh publishes for it, `/{prefix}-mesh/perfCapacityProvider`.
    */
-  perfCapacity?: { instanceType: ec2.InstanceType; maxCapacity: number };
+  readonly perfCapacity?: { instanceType: ec2.InstanceType; maxCapacity: number };
   /**
    * Application images to pull onto each instance at boot.
    *
@@ -54,7 +54,7 @@ export interface MeshProps {
    * spreads tasks, so with spare capacity standing by, every new task lands
    * on an instance that has never pulled anything.
    */
-  prePullImages?: string[];
+  readonly prePullImages?: string[];
 }
 
 /**
@@ -73,14 +73,17 @@ export interface MeshProps {
  * ```
  */
 export class Mesh extends Construct {
+  /** The edge proxy's internal NLB, the way into the mesh from outside it. */
   public readonly nlb: elbv2.NetworkLoadBalancer;
   /** xDS config bucket, for constructs that need the bucket object itself. */
   public readonly xdsBucket: s3.IBucket;
+  /** The ECS cluster every mesh task runs in. */
   public readonly cluster: ecs.Cluster;
   /** The service registry. Both entrypoints write here; the transformer reads it. */
   public readonly registryTable: dynamodb.Table;
   /** What a MeshService needs from this mesh. Also what gets exported. */
   public readonly ref: MeshRef;
+  /** The fleet's capacity provider, which places tasks and grows the fleet when they don't fit. */
   public readonly capacityProvider: ecs.AsgCapacityProvider;
   /** The latency pool's capacity provider, when `perfCapacity` is set. */
   public readonly perfCapacityProvider?: ecs.AsgCapacityProvider;

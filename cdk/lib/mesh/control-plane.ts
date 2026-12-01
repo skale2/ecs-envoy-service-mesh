@@ -14,19 +14,20 @@ import * as path from 'path';
 import { Construct } from 'constructs';
 
 export interface MeshControlPlaneProps {
-  vpc: ec2.IVpc;
+  /** The mesh's VPC, which the hosted zone serves. */
+  readonly vpc: ec2.IVpc;
   /** Mesh DNS domain, e.g. "demo.mesh". */
-  meshDomain: string;
+  readonly meshDomain: string;
   /** Prefix for named resources, e.g. "demo". */
-  prefix: string;
+  readonly prefix: string;
   /** ECS cluster whose task state changes drive config regeneration. */
-  clusterArn: string;
+  readonly clusterArn: string;
   /**
    * The ports the edge proxy's load balancer listens on. A call a service
    * didn't declare (dependsOn) reaches the edge only on these, so the
    * transformer puts a service on any other port in every scoped manifest.
    */
-  edgePorts: number[];
+  readonly edgePorts: number[];
 }
 
 /**
@@ -36,12 +37,17 @@ export interface MeshControlPlaneProps {
  * writes it.
  */
 export class MeshControlPlane extends Construct {
+  /** The Cloud Map namespace ECS registers every task's IP in. */
   public readonly namespace: servicediscovery.HttpNamespace;
+  /** The private zone service names resolve in. */
   public readonly hostedZone: route53.PrivateHostedZone;
+  /** The bucket Envoy's config is written to and read from. */
   public readonly xdsBucket: s3.Bucket;
   /** Where the mesh's buckets write their S3 server access logs. */
   public readonly accessLogBucket: s3.Bucket;
+  /** The task role of every Envoy, sidecar or edge. */
   public readonly envoyTaskRole: iam.Role;
+  /** The service registry: the services the mesh should have. */
   public readonly registryTable: dynamodb.Table;
   /** Custom-resource ServiceToken both entrypoints use to register a service. */
   public readonly registryWriterArn: string;

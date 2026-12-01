@@ -32,21 +32,21 @@ import { MeshRegistryEntry } from './registry-entry';
 
 export interface MeshServiceProps {
   /** Shared mesh infrastructure. */
-  mesh: MeshRef;
+  readonly mesh: MeshRef;
   /** The service's name: its DNS label and its key in the registry. */
-  serviceName: string;
+  readonly serviceName: string;
   /** The application's container image. */
-  appImage: string;
+  readonly appImage: string;
   /** The application's container port. Default 8080. */
-  appPort?: number;
+  readonly appPort?: number;
   /** How many tasks to run. Default 1. */
-  desiredCount?: number;
+  readonly desiredCount?: number;
   /** Extra environment variables for the application. */
-  appEnvironment?: Record<string, string>;
+  readonly appEnvironment?: Record<string, string>;
   /** Whether other services can call this one. A load generator can't. Default true. */
-  routable?: boolean;
+  readonly routable?: boolean;
   /** The change this deploy makes, recorded on the service's registry row. */
-  revision?: string;
+  readonly revision?: string;
   /**
    * The task definition's family. ECS takes only a few new revisions of one
    * family at once, so a stack the API creates gets a family of its own: in
@@ -54,18 +54,18 @@ export interface MeshServiceProps {
    * concurrent attempts to create a new revision". Default: CDK's, from the
    * construct path.
    */
-  family?: string;
+  readonly family?: string;
   /**
    * CPU units the app container and the Envoy sidecar each reserve, 1:1,
    * since Envoy works as hard as the app. Default 256.
    */
-  containerCpu?: number;
+  readonly containerCpu?: number;
   /**
    * 'envoy', the default, gives every task an Envoy sidecar. 'nlb' and 'alb'
    * run the app alone behind a load balancer of its own, the conventional
    * setups, to compare against.
    */
-  proxy?: 'envoy' | 'nlb' | 'alb';
+  readonly proxy?: 'envoy' | 'nlb' | 'alb';
   /**
    * Give ECS the Cloud Map service's ARN built from its id, not its Arn
    * attribute. CloudFormation resolves the attribute by reading the Cloud Map
@@ -75,7 +75,7 @@ export interface MeshServiceProps {
    * compares template text, so the switch would update the ECS service of
    * every stack already deployed with the attribute.
    */
-  registryArnFromId?: boolean;
+  readonly registryArnFromId?: boolean;
 }
 
 /**

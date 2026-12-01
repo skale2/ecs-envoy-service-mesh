@@ -3,20 +3,20 @@ import { Construct } from 'constructs';
 
 export interface MeshRegistryEntryProps {
   /** ARN of the mesh's shared custom-resource provider. */
-  serviceToken: string;
+  readonly serviceToken: string;
   /** Registry table name. */
-  tableName: string;
+  readonly tableName: string;
   /** Service name. May be a CloudFormation token. */
-  serviceName: string;
+  readonly serviceName: string;
   /** Application port, as a string. May be a CloudFormation token. */
-  port: string;
+  readonly port: string;
   /** More string attributes for the row, e.g. how the service is reached. */
-  attributes?: Record<string, string>;
+  readonly attributes?: Record<string, string>;
   /**
    * The change this deploy makes, recorded on the row. A new value on every
    * stack update is what makes the entry run, and report READY, every time.
    */
-  revision?: string;
+  readonly revision?: string;
 }
 
 /**
@@ -35,6 +35,7 @@ export interface MeshRegistryEntryProps {
  * `toJsonString` renders both, emitting Fn::Join where a token needs it.
  */
 export class MeshRegistryEntry extends Construct {
+  /** The custom resource, for what must happen before or after it. */
   public readonly resource: cdk.CfnResource;
 
   constructor(scope: Construct, id: string, props: MeshRegistryEntryProps) {

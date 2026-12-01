@@ -36,7 +36,7 @@ export const MESH_REF_FIELDS = [
  * difference, so there is one definition of a mesh service, not one per
  * entrypoint.
  */
-export type MeshRef = { [K in typeof MESH_REF_FIELDS[number]]: string };
+export type MeshRef = { readonly [K in (typeof MESH_REF_FIELDS)[number]]: string };
 
 /** SSM parameter path for one field, e.g. "/demo-mesh/clusterName". */
 export function meshRefParameterName(prefix: string, field: string): string {

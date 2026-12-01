@@ -10,16 +10,26 @@ import { Construct } from 'constructs';
 import { ENVOY_LISTENER_PORT, ENVOY_ADMIN_PORT, CLOUDWATCH_STATSD_PORT, CLOUDWATCH_AGENT_IMAGE } from './constants';
 
 export interface MeshEdgeProxyProps {
-  vpc: ec2.IVpc;
-  cluster: ecs.ICluster;
-  capacityProvider: string;
-  namespace: servicediscovery.INamespace;
-  taskSecurityGroup: ec2.ISecurityGroup;
-  executionRole: iam.IRole;
-  taskRole: iam.IRole;
-  xdsBucketName: string;
-  envoyImage: ecr_assets.DockerImageAsset;
-  logGroup: logs.ILogGroup;
+  /** The mesh's VPC, which the NLB is internal to. */
+  readonly vpc: ec2.IVpc;
+  /** The mesh's ECS cluster. */
+  readonly cluster: ecs.ICluster;
+  /** Name of the capacity provider the edge proxy's tasks are placed through. */
+  readonly capacityProvider: string;
+  /** The Cloud Map namespace the edge proxy's tasks register in. */
+  readonly namespace: servicediscovery.INamespace;
+  /** The security group every awsvpc task in the mesh shares. */
+  readonly taskSecurityGroup: ec2.ISecurityGroup;
+  /** Task execution role (image pull, log creation). */
+  readonly executionRole: iam.IRole;
+  /** Task role (xDS reads, SSM, CloudWatch). */
+  readonly taskRole: iam.IRole;
+  /** Bucket Envoy pulls its config from. */
+  readonly xdsBucketName: string;
+  /** The Envoy image, the same one the sidecars run. */
+  readonly envoyImage: ecr_assets.DockerImageAsset;
+  /** Where Envoy and the metrics agent write their logs. */
+  readonly logGroup: logs.ILogGroup;
 }
 
 /**
@@ -34,8 +44,11 @@ export interface MeshEdgeProxyProps {
  * header in the request.
  */
 export class MeshEdgeProxy extends Construct {
+  /** The internal NLB in front of the edge proxy's tasks. */
   public readonly nlb: elbv2.NetworkLoadBalancer;
+  /** The edge proxy's ECS service. */
   public readonly ecsService: ecs.Ec2Service;
+  /** The PrivateLink endpoint service on the NLB, for callers in other VPCs. */
   public readonly endpointService: ec2.VpcEndpointService;
 
   constructor(scope: Construct, id: string, props: MeshEdgeProxyProps) {

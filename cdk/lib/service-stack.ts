@@ -5,7 +5,7 @@ import { containerCpuParameter } from './container-cpu';
 
 export interface ServiceStackProps extends cdk.StackProps {
   /** Envoy sidecar (the default), or an NLB or ALB in front; see MeshServiceProps. */
-  proxy?: 'envoy' | 'nlb' | 'alb';
+  readonly proxy?: 'envoy' | 'nlb' | 'alb';
 }
 
 /**

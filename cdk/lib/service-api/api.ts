@@ -14,24 +14,24 @@ import { MeshRef } from '../mesh';
 
 export interface MeshServiceApiProps {
   /** The mesh's VPC, which GET /graph runs inside. */
-  vpc: ec2.IVpc;
+  readonly vpc: ec2.IVpc;
   /** Bucket the pre-synthesized templates are uploaded to. */
-  xdsBucket: s3.IBucket;
+  readonly xdsBucket: s3.IBucket;
   /** Service registry table, read to answer GET /services. */
-  registryTable: dynamodb.ITable;
+  readonly registryTable: dynamodb.ITable;
   /** Shared mesh infrastructure. */
-  mesh: MeshRef;
+  readonly mesh: MeshRef;
   /** Prefix the mesh publishes its SSM parameters under. */
-  prefix: string;
+  readonly prefix: string;
   /** Roles the templates attach to task definitions; CloudFormation needs
    *  iam:PassRole on them. */
-  passRoleArns: string[];
+  readonly passRoleArns: string[];
   /** The default service image ("demo") and the load generator image. */
-  images: { demo: string; load: string };
+  readonly images: { demo: string; load: string };
   /** Where the hosts write a command's whole output, which /execute reads. */
-  commandOutput: { bucket: s3.IBucket; prefix: string };
+  readonly commandOutput: { bucket: s3.IBucket; prefix: string };
   /** The Auto Scaling groups of the mesh's hosts: the only instances /execute may run a command on. */
-  hostAsgNames: string[];
+  readonly hostAsgNames: string[];
 }
 
 /**
@@ -40,6 +40,7 @@ export interface MeshServiceApiProps {
  * `npm run synth:templates`).
  */
 export class MeshServiceApi extends Construct {
+  /** The REST API, IAM-authorized, at stage v1. */
   public readonly api: apigw.RestApi;
 
   constructor(scope: Construct, id: string, props: MeshServiceApiProps) {
