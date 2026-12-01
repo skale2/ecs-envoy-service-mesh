@@ -867,6 +867,23 @@ def test_each_page_of_the_stack_list_is_tried_again_on_its_own(mesh, monkeypatch
     assert handler._all_stacks() and calls == [None, "2", "2"]  # within LIST_STACKS_SECONDS: no new listing
 
 
+def changing(status):
+    return ClientError({"Error": {"Code": "ValidationError",
+                                  "Message": f"Stack [arn:aws:cloudformation:us-west-2:1:stack/x/1] cannot be deleted "
+                                             f"while in status {status}"}}, "DeleteStack")
+
+
+@pytest.mark.parametrize("status", ["UPDATE_IN_PROGRESS", "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS", "CREATE_IN_PROGRESS"])
+def test_a_delete_of_a_stack_in_the_middle_of_a_change_is_a_409(mesh, monkeypatch, clock, status):
+    ready_service(mesh)
+    monkeypatch.setattr(mesh.cfn, "delete_stack", lambda **kw: (_ for _ in ()).throw(changing(status)))
+    code, out = api("DELETE", "one")
+    assert code == 409 and out["error"] == f"service 'mx-a' is changing ({status}); try again in a minute"
+    handler.create_load("mx-a", {"tps": 10})
+    code, out = load_api("DELETE")
+    assert code == 409 and out["error"] == f"the load test against 'mx-a' is changing ({status}); try again in a minute"
+
+
 # API Gateway answers 504 at 29 s; the Handler's timeout is 30 s (cdk/lib/service-api/api.ts).
 API_GATEWAY_SECONDS, LAMBDA_TIMEOUT_SECONDS = 29, 30
 

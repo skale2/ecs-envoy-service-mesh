@@ -653,8 +653,23 @@ def delete_service(name):
         # No stack: it never existed, or it is declared in CDK, where its
         # resources live in the mesh stack and this API can't remove them.
         return _resp(404, {"error": f"service '{name}' is not managed by this API"})
-    _cfn_write(cfn.delete_stack, StackName=f"mesh-svc-{name}")
+    refused = _delete_stack(f"mesh-svc-{name}", f"service '{name}'")
+    if refused:
+        return refused
     return _resp(202, {"name": name, "status": "DELETING"})
+
+
+def _delete_stack(stack_name, what):
+    """DeleteStack; None, or a 409 if the stack is in the middle of a change,
+    which CloudFormation refuses to delete."""
+    try:
+        _cfn_write(cfn.delete_stack, StackName=stack_name)
+    except cfn.exceptions.ClientError as e:
+        changing = re.search(r"while in status (\w+_IN_PROGRESS)", e.response["Error"].get("Message", ""))
+        if not changing:
+            raise
+        return _resp(409, {"error": f"{what} is changing ({changing.group(1)}); try again in a minute"})
+    return None
 
 
 def _delete_unstarted(name, row):
@@ -1321,7 +1336,9 @@ def delete_load(target):
     if stack["StackStatus"].startswith("UPDATE") and stack["StackStatus"].endswith("_IN_PROGRESS"):
         # CloudFormation refuses to delete a stack mid-update, as just after a replace.
         return _resp(409, {"error": f"the load test against '{target}' is changing; try again in a minute"})
-    _cfn_write(cfn.delete_stack, StackName=f"mesh-load-{target}")
+    refused = _delete_stack(f"mesh-load-{target}", f"the load test against '{target}'")
+    if refused:
+        return refused
     return _resp(202, {"target": target, "status": "STOPPING"})
 
 
