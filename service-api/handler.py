@@ -459,7 +459,8 @@ def _snapshot():
     try:
         snap = json.loads(gzip.decompress(s3.get_object(Bucket=XDS_BUCKET, Key=SNAPSHOT_KEY)["Body"].read()))
         now = datetime.now(timezone.utc)
-        current = all(snap.get(k) and (now - datetime.fromisoformat(snap[k])).total_seconds() <= SNAPSHOT_MAX_AGE_SECONDS
+        current = all(snap.get(k)
+                      and (now - datetime.fromisoformat(snap[k])).total_seconds() <= SNAPSHOT_MAX_AGE_SECONDS
                       for k in ("at", "countsAt"))
         return snap, current
     except Exception:  # noqa: BLE001 - none yet, or unreadable: ask ECS as before
@@ -735,7 +736,8 @@ def execute_command(name, cmd, task_id=None, container=None):
         if inv is None and attempt == 1 and task_id is None:
             continue
         if inv is None:
-            return _resp(404, {"error": f"task '{_task_summary(task)['id']}' is not a running task of service '{name}'"})
+            task_id = _task_summary(task)["id"]
+            return _resp(404, {"error": f"task '{task_id}' is not a running task of service '{name}'"})
         break
 
     return _resp(200, {
@@ -1143,7 +1145,8 @@ def _replace_load(target, params, summary):
     if state.endswith("_IN_PROGRESS") or state.startswith("DELETE"):
         return _resp(409, {"error": f"the load test against '{target}' is changing; try again in a minute"})
     if state not in ("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"):
-        return _resp(409, {"error": f"the load test against '{target}' failed ({state}); delete it and create it again"})
+        return _resp(409, {"error": f"the load test against '{target}' failed ({state}); "
+                                    "delete it and create it again"})
     previous = {k: v for k, v in _load_settings(stack).items()
                 if k in ("tps", "delayMs", "requestBytes", "responseBytes", "path", "tasks")}
     try:
@@ -1206,7 +1209,7 @@ def list_loads():
             for s in page["Stacks"]
             if s["StackName"].startswith("mesh-load-")
         ),
-        key=lambda l: l["target"],
+        key=lambda load: load["target"],
     )
     return _resp(200, {"count": len(loads), "loads": loads})
 

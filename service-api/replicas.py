@@ -91,8 +91,9 @@ def _viewer_ips(name):
 
 
 def _clusters(ip):
+    url = f"http://{ip}:{ADMIN_PORT}/clusters"
     try:
-        with urllib.request.urlopen(f"http://{ip}:{ADMIN_PORT}/clusters", timeout=2) as r:  # nosec B310 - fixed http URL to a task IP
+        with urllib.request.urlopen(url, timeout=2) as r:  # nosec B310 - fixed http URL to a task IP
             return r.read().decode()
     except OSError:
         return None  # starting or stopping

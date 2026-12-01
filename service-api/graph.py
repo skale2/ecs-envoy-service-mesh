@@ -175,8 +175,9 @@ def _app_stats(ip, port):
     """The same shape from an app with no sidecar, which counts its own calls.
 
     This covers the whole call, including reaching the load balancer."""
+    url = f"http://{ip}:{port}/stats"
     try:
-        with urllib.request.urlopen(f"http://{ip}:{port}/stats", timeout=2) as r:  # nosec B310 - fixed http URL to a task IP
+        with urllib.request.urlopen(url, timeout=2) as r:  # nosec B310 - fixed http URL to a task IP
             return json.load(r)
     except (OSError, ValueError):
         return {}
