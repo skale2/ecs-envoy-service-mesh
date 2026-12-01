@@ -47,6 +47,15 @@ export class MeshServiceApi extends Construct {
     super(scope, id);
 
     const stack = cdk.Stack.of(this);
+    const stackArn = (resourceName: string) => stack.formatArn({
+      service: 'cloudformation', resource: 'stack', resourceName,
+      arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
+    });
+    // The mesh's log groups, /ecs/<meshDomain>/<name>.
+    const meshLogGroups = stack.formatArn({
+      service: 'logs', resource: 'log-group', resourceName: `/ecs/${props.mesh.meshDomain}/*`,
+      arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+    });
     const apiDir = path.join(__dirname, '..', '..', '..', 'service-api');
 
     const templates = new s3deploy.BucketDeployment(this, 'DeployTemplates', {
@@ -84,6 +93,8 @@ export class MeshServiceApi extends Construct {
     // The templates it creates stacks from go up first, so the code never
     // passes a parameter the templates in the bucket don't have yet.
     fn.node.addDependency(templates);
+    const allow = (actions: string[], resources: string[]) =>
+      fn.addToRolePolicy(new iam.PolicyStatement({ actions, resources }));
     props.registryTable.grantReadData(fn);
     // From the xDS bucket only the templates (CloudFormation reads them as this
     // role) and the transformer's status snapshot: task counts, and when a new
@@ -91,17 +102,11 @@ export class MeshServiceApi extends Construct {
     props.xdsBucket.grantRead(fn, 'service-api/*');
     props.xdsBucket.grantRead(fn, 'mesh/status/*');
     // POST writes a service's row before it starts the stack.
-    fn.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
-      resources: [props.registryTable.tableArn],
-    }));
+    allow(['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], [props.registryTable.tableArn]);
 
     // A service's status follows its stack: CloudFormation reports every
     // status change of a mesh-svc-* stack, and status.py writes it to the row.
-    const serviceStacks = stack.formatArn({
-      service: 'cloudformation', resource: 'stack', resourceName: 'mesh-svc-',
-      arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
-    });
+    const serviceStacks = stackArn('mesh-svc-');
     const status = new lambda.Function(this, 'Status', {
       runtime: lambda.Runtime.PYTHON_3_11,
       handler: 'status.handler',
@@ -131,15 +136,9 @@ export class MeshServiceApi extends Construct {
       targets: [new events_targets.LambdaFunction(status)],
     });
 
-    const allow = (actions: string[], resources: string[]) =>
-      fn.addToRolePolicy(new iam.PolicyStatement({ actions, resources }));
-
     // Create, scale and delete service and load-test stacks, and nothing else.
-    allow(['cloudformation:CreateStack', 'cloudformation:UpdateStack', 'cloudformation:DeleteStack'], ['mesh-svc-*', 'mesh-load-*']
-      .map(resourceName => stack.formatArn({
-        service: 'cloudformation', resource: 'stack', resourceName,
-        arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
-      })));
+    allow(['cloudformation:CreateStack', 'cloudformation:UpdateStack', 'cloudformation:DeleteStack'],
+      [stackArn('mesh-svc-*'), stackArn('mesh-load-*')]);
     allow(['cloudformation:DescribeStacks', 'cloudformation:ListStacks', 'cloudformation:GetTemplateSummary'], ['*']);
 
     // CloudFormation runs those templates with this role's identity, so it
@@ -167,10 +166,7 @@ export class MeshServiceApi extends Construct {
     allow([
       'logs:CreateLogGroup', 'logs:DeleteLogGroup', 'logs:PutRetentionPolicy',
       'logs:TagResource', 'logs:UntagResource', 'logs:ListTagsForResource',
-    ], [stack.formatArn({
-      service: 'logs', resource: 'log-group', resourceName: `/ecs/${props.mesh.meshDomain}/*`,
-      arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
-    })]);
+    ], [meshLogGroups]);
     // ...and, for a service fronted by a load balancer, that balancer and the
     // record that points the service's name at it.
     allow([
@@ -198,10 +194,7 @@ export class MeshServiceApi extends Construct {
 
     // GET /load/{target} reads each window's results from the load
     // generator's logs.
-    allow(['logs:FilterLogEvents', 'logs:DescribeLogStreams'], [stack.formatArn({
-      service: 'logs', resource: 'log-group', resourceName: `/ecs/${props.mesh.meshDomain}/*`,
-      arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
-    })]);
+    allow(['logs:FilterLogEvents', 'logs:DescribeLogStreams'], [meshLogGroups]);
 
     // /execute: find a service's task and host, then docker exec through SSM.
     // AWS-managed SSM documents live in the `aws` namespace, not this account.
@@ -266,10 +259,11 @@ export class MeshServiceApi extends Construct {
     // Which services run without a sidecar, and so report their calls from
     // the app instead of from Envoy.
     props.registryTable.grantReadData(graph);
-    this.api.root.addResource('graph').addMethod('GET', new apigw.LambdaIntegration(graph));
+    const graphIntegration = new apigw.LambdaIntegration(graph);
+    this.api.root.addResource('graph').addMethod('GET', graphIntegration);
     // GET /services/{name}/replicas reads the calling Envoys' admin endpoints,
     // so the same function answers it.
-    service.addResource('replicas').addMethod('GET', new apigw.LambdaIntegration(graph));
+    service.addResource('replicas').addMethod('GET', graphIntegration);
     // GET /services/{name}/metrics[/{target}]: Envoy's stats from CloudWatch.
     // GetMetricData and ListDashboards take no resource-level permissions.
     graph.addToRolePolicy(new iam.PolicyStatement({
@@ -277,7 +271,7 @@ export class MeshServiceApi extends Construct {
       resources: ['*'],
     }));
     const metrics = service.addResource('metrics');
-    metrics.addMethod('GET', new apigw.LambdaIntegration(graph));
-    metrics.addResource('{target}').addMethod('GET', new apigw.LambdaIntegration(graph));
+    metrics.addMethod('GET', graphIntegration);
+    metrics.addResource('{target}').addMethod('GET', graphIntegration);
   }
 }
