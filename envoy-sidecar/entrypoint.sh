@@ -5,13 +5,13 @@
 #   2. Bootstrap:    fetch this proxy's config from S3 (refresh.py) and point Envoy at its files
 #   3. Start:        keep the files current in the background, and run Envoy
 #
-# Needs SERVICE_NAME, S3_BUCKET and AWS_REGION.
+# Needs SERVICE_NAME, S3_BUCKET (refresh.py reads it) and AWS_REGION.
 set -euo pipefail
 
 SIDECAR="${SIDECAR:-1}"
 CONFIG_DIR="/etc/envoy"
-ENVOY_PORT=15000
-ENVOY_UID=101
+ENVOY_PORT=15000    # Envoy's listener (in lds.yaml), where intercepted connections go
+ENVOY_UID=101       # the user Envoy runs as (the image's USER)
 
 # =============================================================================
 # 1. Interception
@@ -19,6 +19,10 @@ ENVOY_UID=101
 # The containers in a task share one network namespace, so these rules catch
 # the app's connections too. The app dials predict.demo.mesh:8080 as usual;
 # the kernel hands the connection to Envoy on :15000 instead.
+#
+# Envoy's user may run these six commands as root, and nothing else: sudoers
+# lists each one word for word, with ENVOY_UID and ENVOY_PORT written out, so
+# a change to a rule here is a change to sudoers too.
 # =============================================================================
 if [ "${SIDECAR}" = "1" ]; then
     sudo iptables -t nat -N ENVOY_EGRESS
@@ -52,7 +56,8 @@ for file in cds.yaml eds.yaml lds.yaml rds.yaml "eds/${SERVICE_NAME}.yaml"; do
     [ -f "${CONFIG_DIR}/${file}" ] || echo 'resources: []' > "${CONFIG_DIR}/${file}"
 done
 
-# Zone-aware routing needs this task's zone, from ECS's task metadata.
+# Zone-aware routing needs this task's zone, from ECS's task metadata. Off
+# ECS, or if the lookup fails, the zone is left empty.
 task_zone() {
     curl -fsS --max-time 2 "${ECS_CONTAINER_METADATA_URI_V4:-}/task" |
         python3 -c 'import json, sys; print(json.load(sys.stdin)["AvailabilityZone"])'
@@ -107,15 +112,16 @@ EOF
 # =============================================================================
 python3 /usr/local/bin/refresh.py &
 
-# The admin interface and its read-only view are the same for every proxy, so
-# they live in admin.yaml, and Envoy merges that into the bootstrap. The rest
-# every proxy's bootstrap shares goes in bootstrap-extra.yaml beside it, which
-# the image ships with the stats inclusion list, and is merged the same way.
-# The two files are read as one YAML document, so bootstrap-extra.yaml must not
-# repeat admin.yaml's top-level keys (admin, static_resources). A key that
-# envoy.yaml above also sets, such as stats_config, is merged field by field
-# into envoy.yaml's, not put in its place. Without the file, Envoy runs on
-# admin.yaml alone.
+# What every proxy's bootstrap shares is in two files beside envoy.yaml, and
+# Envoy merges them in (--config-yaml):
+#
+#   admin.yaml            the loopback admin interface and its read-only view
+#   bootstrap-extra.yaml  the stats Envoy keeps. The image ships it; without
+#                         it, Envoy runs on admin.yaml alone.
+#
+# The two are read as one YAML document, so they must not share a top-level
+# key (admin, static_resources). A key that envoy.yaml also sets, such as
+# stats_config, is merged into envoy.yaml's field by field, not replaced.
 EXTRA="${CONFIG_DIR}/bootstrap-extra.yaml"
 [ -f "${EXTRA}" ] || EXTRA=/dev/null
 exec envoy -c "${CONFIG_DIR}/envoy.yaml" --config-yaml "$(cat "${CONFIG_DIR}/admin.yaml" "${EXTRA}")"
