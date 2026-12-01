@@ -1,0 +1,49 @@
+# Type-checks, lints and synthesizes the CDK app on every push and pull request.
+name: cdk
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cdk
+    env:
+      # There is no AWS account here: the app synthesizes for a placeholder
+      # one, and the CLI finds no credentials to look one up with.
+      CDK_DEFAULT_ACCOUNT: '123456789012'
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: 'true'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cdk/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint:install
+      - run: npm run lint
+      - name: The committed service API templates are what the code synthesizes
+        run: |
+          npm run synth:templates
+          git diff --exit-code -- ../service-api
+      - name: Synthesize the mesh stack
+        run: |
+          # The lookups a first deploy caches in cdk.context.json, for the
+          # placeholder account: two zones and the two AMIs.
+          cat > cdk.context.json <<'EOF'
+          {
+            "availability-zones:account=123456789012:region=us-east-1": ["us-east-1a", "us-east-1b"],
+            "ssm:account=123456789012:parameterName=/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id:region=us-east-1": "ami-00000000000000000",
+            "ssm:account=123456789012:parameterName=/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-x86_64:region=us-east-1": "ami-11111111111111111"
+          }
+          EOF
+          npx cdk synth --quiet
