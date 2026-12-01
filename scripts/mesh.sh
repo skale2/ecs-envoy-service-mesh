@@ -18,7 +18,7 @@
 # Commands print tables and one-line summaries. MESH_JSON=1 prints the API's
 # own JSON instead, for scripts.
 
-_MESH_USAGE='mesh create <name> [demo|perf|<image-uri>] [--count N] [--tasks N] [--port N] [--nlb|--alb] [--no-wait]
+_MESH_USAGE='mesh create <name> [demo|perf|<image-uri>] [--count N] [--tasks N] [--port N] [--nlb|--alb] [--calls a,b] [--no-wait]
 mesh scale  <name> <tasks> [--no-wait]
 mesh list
 mesh get    <name>
@@ -38,6 +38,8 @@ mesh load delete <target>
   --tasks  up to 200; the fleet adds instances when tasks do not fit
   --nlb    no Envoy sidecar: the service gets an NLB of its own, to compare against
   --alb    the same, with an ALB, which balances per request as the mesh does
+  --calls  the services it calls, so its sidecars get config for those alone; "*" is
+           every one, as when it says nothing. On an existing service it changes only that
   <tps>    up to 1,000,000; split across as many load tasks as it takes
   --path   a route like /forward/b/c loads a chain: target -> b -> c
   stats    requests per replica, summed over every Envoy that calls it'
@@ -93,6 +95,15 @@ a = sys.argv[1:]
 print(json.dumps({k: v for k, v in zip(a[::2], a[1::2]) if v != ""}))' "$@"
 }
 
+# The JSON body $1 with dependsOn from --calls $2: a,b is those services, and
+# "*" is null, every service.
+_mesh_calls() {
+  python3 -c 'import json, sys
+body, calls = json.loads(sys.argv[1]), sys.argv[2]
+body["dependsOn"] = None if calls == "*" else calls.split(",")
+print(json.dumps(body))' "$1" "$2"
+}
+
 # Pretty-print a response, failing if the API reported an error.
 _mesh_pretty() {
   python3 -c 'import json, sys
@@ -121,7 +132,7 @@ if os.environ.get("MESH_JSON"):
     sys.exit(1 if error else 0)
 if error:
     error, quoted = str(error), "\"%s\"" % name
-    state = re.match(r"service \S+ is ([A-Z_]+); a load test needs it READY$", error)
+    state = re.match(r"service \S+ is ([A-Z_]+); a load test needs it created or on its way$", error)
     proxy = re.match(r"service \S+ is behind its own ([A-Z]+),", error)
     if what in ("get", "stats") and error.endswith(" is not in the mesh"):
         error = quoted + (" is not in the mesh: deleted, or never created. \"mesh list\" shows what is." if what == "get"
@@ -131,11 +142,8 @@ if error:
     elif proxy:
         error = ("%s sits behind its own %s, so the mesh cannot see its replicas: it routes to the load balancer, "
                  "which spreads requests itself. Run \"mesh get %s\" for its task count." % (quoted, proxy.group(1), name))
-    elif state and state.group(1) in ("CREATING", "UPDATING"):
-        error = "Load test not started: %s is still %s%s. Run \"mesh get %s\" until it is READY, then run this again." % (
-            name, state.group(1), " (about 2 minutes)" * (state.group(1) == "CREATING"), name)
     elif state:
-        error = "Load test not started: %s is %s, and a load test needs it READY. Run \"mesh get %s\" for why." % (name, state.group(1), name)
+        error = "Load test not started: %s is %s. Run \"mesh get %s\" for why." % (name, state.group(1), name)
     else:
         error = "Mesh API error: " + error
     sys.exit(error)
@@ -161,6 +169,9 @@ elif what == "create":
     replicas = plural(int(tasks or had or 1), "replica")
     if d["status"] == "UNCHANGED":
         print("%s is unchanged (%s)." % (name, replicas))
+    elif d["status"] == "UPDATED":
+        print("%s now calls %s." % (name, ", ".join(d["dependsOn"]) or "nothing else" if d.get("dependsOn") is not None
+                                    else "every service"))
     elif d["status"] == "CREATING":
         print("Creating %s (%s) \u2192 %s" % (name, replicas, d["hostname"]))
         if wait == "0":
@@ -205,6 +216,8 @@ elif what == "load-create":
         print("The load test against %s already runs with these settings. \"mesh load get %s\" shows it." % (name, name))
     else:
         print("Starting %s \u2192 %s at %s TPS on %s" % (d["service"], name, body["tps"], plural(d.get("tasks", 1), "load generator")))
+        if d.get("targetStatus") == "CREATING":
+            print("%s is still being created: its requests fail until the mesh routes it." % name)
         if args[1] == "0":
             print("Run \"mesh load get %s\" in about a minute for the first results." % name)
 elif what == "load-get":
@@ -299,8 +312,8 @@ mesh() {
 
   case "$cmd" in
     create)
-      local usage='Usage: mesh create <name> [demo|perf|<image-uri>] [--count N] [--tasks N] [--port N] [--nlb|--alb] [--no-wait]'
-      local name="" image="" tasks="" port="" proxy="" wait=1 before out
+      local usage='Usage: mesh create <name> [demo|perf|<image-uri>] [--count N] [--tasks N] [--port N] [--nlb|--alb] [--calls a,b] [--no-wait]'
+      local name="" image="" tasks="" port="" proxy="" calls="" wait=1 before body out
       while [ $# -gt 0 ]; do
         case "$1" in
           --count) _mesh_int 1 10 "$@" || return 2; tasks="$2"; shift 2 ;;
@@ -308,6 +321,7 @@ mesh() {
           --port) _mesh_int 1 65535 "$@" || return 2; port="$2"; shift 2 ;;
           --nlb) proxy=nlb; shift ;;
           --alb) proxy=alb; shift ;;
+          --calls) [ $# -ge 2 ] || { echo "Option \"$1\" needs a value." >&2; return 2; }; calls="$2"; shift 2 ;;
           --no-wait) wait=0; shift ;;
           -*) echo "Unknown option \"$1\"." >&2; return 2 ;;
           *) if [ -z "$name" ]; then name="$1"; elif [ -z "$image" ]; then image="$1"; else echo "$usage" >&2; return 2; fi; shift ;;
@@ -315,10 +329,14 @@ mesh() {
       done
       [ -n "$name" ] || { echo "$usage" >&2; return 2; }
       _mesh_one "$usage" "$name" || return 2
+      [ -z "$calls" ] || _mesh_is '\*|[a-z][a-z0-9-]{1,30}(,[a-z][a-z0-9-]{1,30})*' "$calls" ||
+        { echo '--calls takes service names, like a,b, or "*" for every service.' >&2; return 2; }
       case "$name" in *-load) echo 'Names ending in "-load" are reserved for load tests.' >&2; return 2 ;; esac
       # Its replicas before, for "Updating <name>: 3 -> 5 replicas".
       before=$(_mesh_request GET "/services/$name" 2>/dev/null)
-      out=$(_mesh_request POST "/services/$name" "$(_mesh_json image "$image" tasks "$tasks" port "$port" proxy "$proxy")")
+      body=$(_mesh_json image "$image" tasks "$tasks" port "$port" proxy "$proxy")
+      [ -z "$calls" ] || body=$(_mesh_calls "$body" "$calls")
+      out=$(_mesh_request POST "/services/$name" "$body")
       printf '%s\n' "$out" | _mesh_show create "$name" "$tasks" "$before" "$wait" || return 1
       # Nothing changed, so there is nothing to wait for, and any reason on
       # the service is an earlier change's.
