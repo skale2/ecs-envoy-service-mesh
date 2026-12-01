@@ -1,11 +1,11 @@
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { MeshService, meshRefFromSsm, DEFAULT_APP_PORT } from './mesh';
+import { MeshService, ServiceProxy, meshRefFromSsm, DEFAULT_APP_PORT } from './mesh';
 import { containerCpuParameter } from './container-cpu';
 
 export interface ServiceStackProps extends cdk.StackProps {
   /** Envoy sidecar (the default), or an NLB or ALB in front; see MeshServiceProps. */
-  readonly proxy?: 'envoy' | 'nlb' | 'alb';
+  readonly proxy?: ServiceProxy;
 }
 
 /**

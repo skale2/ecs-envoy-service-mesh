@@ -33,6 +33,12 @@ import { addNlbFrontDoor } from './nlb-front-door';
 import { MeshRef } from './ref';
 import { MeshRegistryEntry } from './registry-entry';
 
+/**
+ * What carries a service's traffic: 'envoy', a sidecar in every task, or 'nlb'
+ * or 'alb', the app alone behind a load balancer of its own.
+ */
+export type ServiceProxy = 'envoy' | 'nlb' | 'alb';
+
 export interface MeshServiceProps {
   /** Shared mesh infrastructure. */
   readonly mesh: MeshRef;
@@ -68,7 +74,7 @@ export interface MeshServiceProps {
    * run the app alone behind a load balancer of its own, the conventional
    * setups, to compare against.
    */
-  readonly proxy?: 'envoy' | 'nlb' | 'alb';
+  readonly proxy?: ServiceProxy;
   /**
    * Give ECS the Cloud Map service's ARN built from its id, not its Arn
    * attribute. CloudFormation resolves the attribute by reading the Cloud Map

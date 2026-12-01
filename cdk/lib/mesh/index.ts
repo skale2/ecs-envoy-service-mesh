@@ -7,7 +7,7 @@
  * app or a standalone CloudFormation template.
  */
 export { Mesh, MeshProps, PerfCapacityOptions, CommandOutputLocation } from './mesh';
-export { MeshService, MeshServiceProps } from './service';
+export { MeshService, MeshServiceProps, ServiceProxy } from './service';
 export { MeshRegistryEntry, MeshRegistryEntryProps } from './registry-entry';
 export { MeshRef, MESH_REF_FIELDS, meshRefParameterName, meshRefFromSsm } from './ref';
 export * from './constants';
