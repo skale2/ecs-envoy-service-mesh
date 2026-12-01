@@ -62,8 +62,18 @@ _mesh_resolve_api() {
 _mesh_aws() {
   if [ -n "${MESH_PROFILE:-}" ]; then aws --profile "$MESH_PROFILE" "$@"; else aws "$@"; fi
 }
+# awscurl reads a profile's keys only from the credentials file. For anything
+# else (credential_process, SSO) it falls back to botocore's default chain,
+# which ignores --profile but honours AWS_PROFILE, and puts exported keys
+# first. So the profile goes in through the environment of this one command,
+# with any exported keys removed from it; the caller's shell is not changed.
 _mesh_awscurl() {
-  if [ -n "${MESH_PROFILE:-}" ]; then awscurl --profile "$MESH_PROFILE" "$@"; else awscurl "$@"; fi
+  if [ -n "${MESH_PROFILE:-}" ]; then
+    env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_SECURITY_TOKEN \
+      AWS_PROFILE="$MESH_PROFILE" awscurl --profile "$MESH_PROFILE" "$@"
+  else
+    awscurl "$@"
+  fi
 }
 
 # _mesh_request <method> <path> [json-body]
