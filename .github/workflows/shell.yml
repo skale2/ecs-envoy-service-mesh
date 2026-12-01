@@ -1,0 +1,50 @@
+# Lints the shell scripts and the Dockerfiles, and checks that scripts/mesh.sh
+# behaves the same sourced in bash and in zsh.
+name: shell
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          git ls-files -z '*.sh' | xargs -0 shellcheck
+
+      # The checks below stop before any AWS call: each one is an argument
+      # error, and MESH_API is set, so mesh.sh doesn't look up the stack.
+      - name: mesh.sh answers the same in bash and zsh
+        env:
+          MESH_API: https://example.invalid
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends zsh
+          bash -n scripts/mesh.sh
+          zsh -n scripts/mesh.sh
+          for args in "help" "bogus" "create" "create Bad_Name" "create x --count 11" \
+                      "get" "load" "load create ab 0" "load create ab 10 --path x"; do
+            echo "mesh $args"
+            bash -c "source scripts/mesh.sh; mesh $args; echo \"exit \$?\"" > bash.txt 2>&1
+            zsh -c "source scripts/mesh.sh; mesh $args; echo \"exit \$?\"" > zsh.txt 2>&1
+            diff bash.txt zsh.txt
+          done
+
+  hadolint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: hadolint
+        run: >
+          docker run --rm -v "$PWD:/repo:ro" -w /repo hadolint/hadolint:v2.12.0
+          /bin/hadolint --config .hadolint.yaml
+          envoy-sidecar/Dockerfile sample-services/demo/Dockerfile sample-services/load/Dockerfile
