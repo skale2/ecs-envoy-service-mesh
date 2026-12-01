@@ -183,9 +183,9 @@ interface TransformerProps {
 
 /**
  * The control plane: one Lambda that reads the registry and AWS Cloud Map
- * and writes Envoy's config to S3, as a manifest and per-service shards
- * (and the whole mesh as four files). No xDS server, no stream, and
- * nothing running between invocations.
+ * and writes Envoy's config to S3, four files for each proxy (and the whole
+ * mesh as four more). No xDS server, no stream, and nothing running between
+ * invocations.
  */
 function addTransformer(scope: Construct, props: TransformerProps): void {
   const projectRoot = path.join(__dirname, '..', '..', '..');

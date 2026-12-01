@@ -287,8 +287,8 @@ function addSidecar(
     memoryLimitMiB: 256,
     cpu,
     linuxParameters,
-    // The sidecar pulls its config from S3_BUCKET as SERVICE_NAME's proxy, from
-    // a manifest of its own if the service declares what it calls.
+    // The sidecar pulls SERVICE_NAME's four files from S3_BUCKET, which hold
+    // only the services it calls if the service declares them.
     // SIDECAR=1 installs the iptables rules; the edge proxy runs the same image
     // without them.
     environment: {
