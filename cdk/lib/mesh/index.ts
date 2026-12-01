@@ -10,10 +10,4 @@ export { Mesh, MeshProps } from './mesh';
 export { MeshService, MeshServiceProps } from './service';
 export { MeshRegistryEntry, MeshRegistryEntryProps } from './registry-entry';
 export { MeshRef, MESH_REF_FIELDS, meshRefParameterName, meshRefFromSsm } from './ref';
-export {
-  ENVOY_LISTENER_PORT,
-  ENVOY_ADMIN_PORT,
-  DEFAULT_APP_PORT,
-  CLOUDWATCH_STATSD_PORT,
-  CLOUDWATCH_AGENT_IMAGE,
-} from './constants';
+export * from './constants';
