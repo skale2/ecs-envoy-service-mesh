@@ -182,7 +182,7 @@ PrivateLink carries TCP only, so `ping` gets no reply through the endpoint.
 
 ## Creating Services from the Command Line
 
-`scripts/mesh.sh` wraps the API, so no hand-written `awscurl` is needed. It works in bash and zsh, and needs `awscurl` plus credentials for the mesh account.
+`scripts/mesh.sh` wraps the API, so no hand-written `awscurl` is needed. It works in bash and zsh, and needs `awscurl` plus credentials for the mesh account. Set `MESH_PROFILE` to a named AWS profile to use it for every mesh command without changing `AWS_PROFILE`; a profile whose credentials refresh themselves (credential_process or SSO) means you set it up once.
 
 ```bash
 source scripts/mesh.sh

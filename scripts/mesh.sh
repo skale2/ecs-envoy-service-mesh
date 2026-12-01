@@ -10,6 +10,11 @@
 # entirely, or set MESH_STACK if the stack has another name. Every command
 # exports AWS_REGION=us-west-2 (or MESH_REGION, if set).
 #
+# MESH_PROFILE names the AWS profile every mesh command uses, without changing
+# AWS_PROFILE for the rest of your shell. Point it at a profile whose
+# credentials refresh themselves (a credential_process or SSO profile) and you
+# set it up once, e.g. `export MESH_PROFILE=mesh-demo` in your shell's rc file.
+#
 # Commands print tables and one-line summaries. MESH_JSON=1 prints the API's
 # own JSON instead, for scripts.
 
@@ -43,7 +48,7 @@ mesh load delete <target>
 _mesh_resolve_api() {
   [ -n "${MESH_API:-}" ] && return 0
   local url
-  url=$(aws cloudformation describe-stacks \
+  url=$(_mesh_aws cloudformation describe-stacks \
     --stack-name "${MESH_STACK:-DemoEnvoyServiceMesh}" \
     --query "Stacks[0].Outputs[?contains(OutputKey,'ServiceApiEndpoint')].OutputValue | [0]" \
     --output text) || return 1
@@ -53,13 +58,21 @@ _mesh_resolve_api() {
   esac
 }
 
+# aws and awscurl, with MESH_PROFILE's credentials when it is set.
+_mesh_aws() {
+  if [ -n "${MESH_PROFILE:-}" ]; then aws --profile "$MESH_PROFILE" "$@"; else aws "$@"; fi
+}
+_mesh_awscurl() {
+  if [ -n "${MESH_PROFILE:-}" ]; then awscurl --profile "$MESH_PROFILE" "$@"; else awscurl "$@"; fi
+}
+
 # _mesh_request <method> <path> [json-body]
 _mesh_request() {
   local api="${MESH_API%/}"
   if [ -n "${3:-}" ]; then
-    awscurl --service execute-api --region "$AWS_REGION" -X "$1" -d "$3" "$api$2"
+    _mesh_awscurl --service execute-api --region "$AWS_REGION" -X "$1" -d "$3" "$api$2"
   else
-    awscurl --service execute-api --region "$AWS_REGION" -X "$1" "$api$2"
+    _mesh_awscurl --service execute-api --region "$AWS_REGION" -X "$1" "$api$2"
   fi
 }
 
