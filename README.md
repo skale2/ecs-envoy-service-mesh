@@ -337,6 +337,17 @@ Splitting the same load across more generators doesn't change the tail, so the g
 └── THREAT-MODEL.md                   trust boundaries, threats and mitigations
 ```
 
+## Development
+
+The Python's tests and lint need no AWS account, and CI runs both on every
+push and pull request (`.github/workflows/python.yml`, settings in `pyproject.toml`):
+
+```bash
+python3 -m pip install ruff pytest boto3 pyyaml "moto>=4.2,<5"
+python3 -m pytest
+ruff check .
+```
+
 ## Cleanup
 
 The services and load tests you created through the API are CloudFormation stacks of their own (`mesh-svc-<name>` and `mesh-load-<target>`), outside the CDK app, and their ECS services and load balancers keep the mesh's cluster and VPC from being deleted. Delete them first, and wait until `mesh list` and `mesh load list` no longer show them:
