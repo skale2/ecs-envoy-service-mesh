@@ -69,13 +69,15 @@ awscurl --service execute-api --region "$AWS_REGION" -X PATCH \
 
 Its proxies then follow a manifest of their own, `manifests/alpha.json.gz`, with the services it named, itself (its own endpoints are its zone-aware `local` cluster), and any service on a port the edge proxy doesn't serve. Changing `dependsOn` writes only the registry row, so no task restarts. It is for services with a sidecar: one behind its own load balancer has nothing to scope. A load test's generators follow a manifest of their target alone, without being asked.
 
-A call to a service it didn't name still works, one hop longer. No route on the caller's proxy matches the Host header, so the call takes the passthrough to the address the app dialed, which is the edge proxy's NLB, and the edge proxy, which has every service, routes it. That holds on the ports the edge NLB listens on, `edgeProxyPorts` on the `Mesh` (8080 by default), so the transformer's `EDGE_PORTS` must list the same ports. Because the caller's Envoy counts such a call as passthrough traffic, `GET /graph`, the dashboards and the metrics routes show it as `edge-proxy` calling the target, not as the caller.
+A call to a service it didn't name still works, one hop longer. No route on the caller's proxy matches the Host header, so the call takes the passthrough to the address the app dialed, which is the edge proxy's NLB, and the edge proxy, which has every service, routes it. That holds on the ports the edge NLB listens on, `edgeProxyPorts` on the `Mesh` (8080 by default), which the CDK app also hands the transformer as `EDGE_PORTS`. Because the caller's Envoy counts such a call as passthrough traffic, `GET /graph`, the dashboards and the metrics routes show it as `edge-proxy` calling the target, not as the caller.
 
 ### Zone-aware routing
 
 A sidecar keeps each request in its own Availability Zone as far as the upstream's tasks there can take it, and spreads the rest, so a balanced service never pays for a cross-zone hop. Each sidecar learns its zone from the ECS task metadata, and its own service's spread across zones from the `local` cluster in its bootstrap, which reads the same endpoints file as the service's callers.
 
 ## Quick Start
+
+You need Node.js, Docker (the deploy builds the container images and bundles the control plane's Lambda), the AWS CLI, and credentials for the account. `scripts/mesh.sh` also needs `awscurl` and `python3`, and the `aws ecs execute-command` and `aws ssm start-session` commands below need the Session Manager plugin for the AWS CLI.
 
 The commands in this README use us-west-2. Set the Region before you start: otherwise the CDK app deploys to your AWS CLI's default Region, or us-east-1 if there is none. For another Region, use it in the commands below too, and set `MESH_REGION` for `scripts/mesh.sh`.
 
@@ -89,11 +91,14 @@ The hosts are c7i.xlarge, and each awsvpc task needs a network interface of its 
 aws ecs put-account-setting-default --name awsvpcTrunking --value enabled
 ```
 
-Then deploy:
+The stack keeps 50 c7i.xlarge hosts running, so that creating a service never waits for one to boot: about $9 an hour for the hosts alone. To run fewer, lower `minCapacity` in `cdk/lib/mesh-stack.ts` before you deploy.
+
+Then deploy. The first deploy to an account and Region needs CDK's bootstrap stack:
 
 ```bash
 cd cdk
 npm install
+npx cdk bootstrap          # once per account and Region
 npx cdk deploy --all --require-approval never
 ```
 
@@ -208,7 +213,7 @@ A service can run up to 200 tasks (`mesh create --tasks N`, or `mesh scale` late
 
 A load test is a mesh service, `<target>-load`, made of [Fortio](https://github.com/fortio/fortio) load generators with their own Envoy sidecars, so their requests take the same path real traffic does. It holds the requested TPS until it is deleted, and reports achieved TPS, latency percentiles and errors every 30 seconds.
 
-A test runs on as many generator tasks as its TPS needs, up to 1,000,000 TPS on 200 tasks, and the API works out how many. A generator's own Envoy sidecar is what runs out first, so each task is given at most 4,000 TPS, less for large payloads (16 KB costs ~20%, 64 KB ~40%) and for slow targets (each task stays under 1,000 connections). Every task ends its windows on the same :00 and :30, and the API sums their histograms, so the percentiles reported are of every request in the test, not an average of each task's.
+A test runs on as many generator tasks as its TPS needs, up to 200, and the API works out how many: at most 800,000 TPS, and it refuses a test that would need more tasks. A generator's own Envoy sidecar is what runs out first, so each task is given at most 4,000 TPS, less for large payloads (16 KB costs ~20%, 64 KB ~40%) and for slow targets (each task stays under 1,000 connections). Every task ends its windows on the same :00 and :30, and the API sums their histograms, so the percentiles reported are of every request in the test, not an average of each task's.
 
 ```bash
 mesh create alpha && mesh create bravo && mesh create charlie
@@ -227,7 +232,7 @@ Measured through the mesh on t3.xlarge, 2 tasks per service, with every hop goin
 | Three hops | 3,000 | 5.3 ms | 29.7 ms | 0 |
 | Three hops | 6,000 | 4.2 ms | 19.5 ms | 0 |
 
-The sample app is one Go file using only the standard library. On a single core it answers about 33,000 requests a second, or forwards about 8,000. A forwarding hop's limit is usually its Envoy sidecar instead, at around 4,000 TPS per task, so size each service in a chain at one task per few thousand TPS.
+The sample app is two Go files using only the standard library. On a single core it answers about 33,000 requests a second, or forwards about 8,000. A forwarding hop's limit is usually its Envoy sidecar instead, at around 4,000 TPS per task, so size each service in a chain at one task per few thousand TPS.
 
 At scale, against one 40-task service:
 
@@ -262,8 +267,8 @@ Splitting the same load across more generators doesn't change the tail, so the g
                                 │ each proxy polls its manifest every 5s
                ┌────────────────┼────────────────┐
                ▼                ▼                 ▼
-        ┌────────────┐  ┌────────────┐    ┌────────────┐
-        │  predict   │  │  features  │    │   Edge     │
+        ┌────────────┐  ┌────────────┐    ┌───────────┐
+        │  predict   │  │  features  │    │   Edge    │
         │ ┌────────┐ │  │ ┌────────┐ │    │   Proxy   │
         │ │  App   │ │  │ │  App   │ │    │  (Envoy)  │
         │ ├────────┤ │  │ ├────────┤ │    │           │
@@ -281,6 +286,7 @@ Splitting the same load across more generators doesn't change the tail, so the g
 ## Project Structure
 
 ```
+├── .github/workflows/                CI: lint and test on every push and pull request
 ├── cdk/                              CDK infrastructure (TypeScript)
 │   ├── bin/app.ts                    the demo app
 │   ├── bin/templates.ts              synthesizes the templates behind the service API
@@ -305,12 +311,15 @@ Splitting the same load across more generators doesn't change the tail, so the g
 ├── xds-transformer/                  the control plane (Python Lambda)
 │   ├── transformer.py                the Lambda: derives the mesh's shards and manifests
 │   ├── envoy_config.py               the files' content, as Envoy v3 API dicts
-│   └── aws_io.py                     its reads and writes: the registry, Cloud Map and S3
+│   ├── status_snapshot.py            each pass's view of the services, for the service API
+│   ├── aws_io.py                     its reads and writes: the registry, Cloud Map, ECS and S3
+│   └── requirements.txt              PyYAML, bundled into the Lambda
 ├── envoy-sidecar/                    one image for the sidecar and the edge proxy
 │   ├── entrypoint.sh                 iptables, then the bootstrap, then Envoy
 │   ├── admin.yaml                    the loopback admin interface and its read-only view
 │   ├── bootstrap-extra.yaml          the stats Envoy keeps, merged into every bootstrap
 │   ├── refresh.py                    keeps this proxy's files in step with its manifest
+│   ├── sudoers                       the six iptables commands Envoy's user may run as root
 │   └── Dockerfile
 ├── service-api/                      REST entrypoint (Python Lambda)
 │   ├── handler.py                    services and load tests, a CloudFormation stack each
@@ -321,9 +330,11 @@ Splitting the same load across more generators doesn't change the tail, so the g
 │   └── *-template.json               templates synthesized by bin/templates.ts
 ├── tests/                            unit tests (python3 -m pytest tests/), with captured Envoy output
 ├── scripts/mesh.sh                   the `mesh` command
-└── sample-services/
-    ├── demo/                         Go sample app
-    └── load/                         Fortio load generator
+├── sample-services/
+│   ├── demo/                         Go sample app
+│   └── load/                         Fortio load generator
+├── SECURITY.md                       the security design and its controls
+└── THREAT-MODEL.md                   trust boundaries, threats and mitigations
 ```
 
 ## Cleanup
@@ -342,6 +353,10 @@ cd cdk
 npx cdk destroy --all
 ```
 
+## Security
+
+The security design and its controls are in [SECURITY.md](SECURITY.md), and the threat model in [THREAT-MODEL.md](THREAT-MODEL.md).
+
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
