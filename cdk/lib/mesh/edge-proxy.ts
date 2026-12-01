@@ -7,7 +7,15 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as ecr_assets from 'aws-cdk-lib/aws-ecr-assets';
 import { Construct } from 'constructs';
-import { ENVOY_LISTENER_PORT, ENVOY_ADMIN_PORT, CLOUDWATCH_STATSD_PORT, CLOUDWATCH_AGENT_IMAGE } from './constants';
+import {
+  CLOUDWATCH_AGENT_CONFIG,
+  CLOUDWATCH_AGENT_CPU,
+  CLOUDWATCH_AGENT_IMAGE,
+  CLOUDWATCH_AGENT_MEMORY_MIB,
+  CLOUDWATCH_STATSD_PORT,
+  ENVOY_ADMIN_PORT,
+  ENVOY_LISTENER_PORT,
+} from './constants';
 
 export interface MeshEdgeProxyProps {
   /** The mesh's VPC, which the NLB is internal to. */
@@ -105,19 +113,11 @@ export class MeshEdgeProxy extends Construct {
     });
 
     // CloudWatch agent: receives DogStatsD metrics from Envoy over UDP.
-    const cwAgentConfig = JSON.stringify({
-      metrics: {
-        namespace: '/ecs/envoy-mesh/StatsD',
-        metrics_collected: {
-          statsd: { service_address: `:${CLOUDWATCH_STATSD_PORT}`, metrics_aggregation_interval: 60 },
-        },
-      },
-    });
     taskDef.addContainer('cw-agent', {
       image: ecs.ContainerImage.fromRegistry(CLOUDWATCH_AGENT_IMAGE),
-      memoryLimitMiB: 128,
-      cpu: 64,
-      environment: { CW_CONFIG_CONTENT: cwAgentConfig },
+      memoryLimitMiB: CLOUDWATCH_AGENT_MEMORY_MIB,
+      cpu: CLOUDWATCH_AGENT_CPU,
+      environment: { CW_CONFIG_CONTENT: CLOUDWATCH_AGENT_CONFIG },
       portMappings: [{ containerPort: CLOUDWATCH_STATSD_PORT, protocol: ecs.Protocol.UDP }],
       logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'cw-agent', logGroup: mesh.logGroup }),
     });

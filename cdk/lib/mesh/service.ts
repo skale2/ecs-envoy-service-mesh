@@ -17,7 +17,10 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as servicediscovery from 'aws-cdk-lib/aws-servicediscovery';
 import { Construct } from 'constructs';
 import {
+  CLOUDWATCH_AGENT_CONFIG,
+  CLOUDWATCH_AGENT_CPU,
   CLOUDWATCH_AGENT_IMAGE,
+  CLOUDWATCH_AGENT_MEMORY_MIB,
   CLOUDWATCH_STATSD_PORT,
   DEFAULT_APP_PORT,
   DEFAULT_CONTAINER_CPU,
@@ -311,21 +314,9 @@ function addSidecar(
 function addMetricsAgent(taskDef: ecs.TaskDefinition, logging: Logging) {
   taskDef.addContainer('cw-agent', {
     image: ecs.ContainerImage.fromRegistry(CLOUDWATCH_AGENT_IMAGE),
-    memoryLimitMiB: 128,
-    cpu: 64,
-    environment: {
-      CW_CONFIG_CONTENT: JSON.stringify({
-        metrics: {
-          namespace: '/ecs/envoy-mesh/StatsD',
-          metrics_collected: {
-            statsd: {
-              service_address: `:${CLOUDWATCH_STATSD_PORT}`,
-              metrics_aggregation_interval: 60,
-            },
-          },
-        },
-      }),
-    },
+    memoryLimitMiB: CLOUDWATCH_AGENT_MEMORY_MIB,
+    cpu: CLOUDWATCH_AGENT_CPU,
+    environment: { CW_CONFIG_CONTENT: CLOUDWATCH_AGENT_CONFIG },
     portMappings: [{ containerPort: CLOUDWATCH_STATSD_PORT, protocol: ecs.Protocol.UDP }],
     essential: false,
     logging: logging('cw-agent'),

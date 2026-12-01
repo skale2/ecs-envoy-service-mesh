@@ -1,4 +1,4 @@
-/** Shared port constants for the mesh infrastructure. */
+/** Ports, sizes and images the mesh's constructs share. */
 
 /** Envoy's listener port — receives intercepted (sidecar) or NLB-forwarded (edge) traffic. */
 export const ENVOY_LISTENER_PORT = 15000;
@@ -18,3 +18,22 @@ export const CLOUDWATCH_STATSD_PORT = 8126;
 /** CloudWatch agent image, used by every mesh task to ship Envoy's metrics. */
 export const CLOUDWATCH_AGENT_IMAGE =
   'public.ecr.aws/cloudwatch-agent/cloudwatch-agent:latest';
+
+/** CPU units the CloudWatch agent reserves, in every task that runs one. */
+export const CLOUDWATCH_AGENT_CPU = 64;
+
+/** Memory the CloudWatch agent reserves, in every task that runs one. */
+export const CLOUDWATCH_AGENT_MEMORY_MIB = 128;
+
+/** The CloudWatch namespace Envoy's stats are published in, and the dashboards read. */
+export const ENVOY_METRICS_NAMESPACE = '/ecs/envoy-mesh/StatsD';
+
+/** The CloudWatch agent's config: Envoy's DogStatsD in, one aggregate a minute out. */
+export const CLOUDWATCH_AGENT_CONFIG = JSON.stringify({
+  metrics: {
+    namespace: ENVOY_METRICS_NAMESPACE,
+    metrics_collected: {
+      statsd: { service_address: `:${CLOUDWATCH_STATSD_PORT}`, metrics_aggregation_interval: 60 },
+    },
+  },
+});

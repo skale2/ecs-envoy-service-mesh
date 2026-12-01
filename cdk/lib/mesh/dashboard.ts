@@ -1,15 +1,15 @@
 import * as cdk from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import { Construct } from 'constructs';
+import { ENVOY_METRICS_NAMESPACE } from './constants';
 
-const NS = '/ecs/envoy-mesh/StatsD';
 // The dimension sets the CloudWatch agent publishes Envoy's stats with.
 const EDGE = 'envoy.cluster_name,mesh.service,metric_type';
 const EDGE_BY_CLASS = 'envoy.cluster_name,envoy.response_code_class,mesh.service,metric_type';
 const SERVER = 'mesh.service,metric_type';
 
 const search = (schema: string, where: string, stat: string) =>
-  `SEARCH('{${NS},${schema}} ${where}', '${stat}', 60)`;
+  `SEARCH('{${ENVOY_METRICS_NAMESPACE},${schema}} ${where}', '${stat}', 60)`;
 
 /**
  * A CloudWatch dashboard for one mesh service, `mesh-<service>`, built from
