@@ -5,21 +5,23 @@
 # nosec: the official image of Envoy, a CNCF project.
 FROM envoyproxy/envoy:v1.36-latest
 
-#   iptables, sudo     the sidecar's interception rules (the edge proxy skips them)
+#   bash               entrypoint.sh
 #   curl               health checks, and the task's zone from ECS metadata
-#   python3-botocore   refresh.py's reads from S3
-#   python3-yaml       refresh.py's split of eds.yaml into a file per service
 #   dnsutils           dig and nslookup, for looking at the mesh's names from the task
+#   iptables, sudo     the sidecar's interception rules (the edge proxy skips them)
+#   python3            refresh.py, and entrypoint.sh's read of the task metadata
+#   python3-botocore   refresh.py's reads from S3
+#   python3-yaml       refresh.py's YAML: Envoy's files, put together from the shards
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         bash \
         curl \
         dnsutils \
         iptables \
-        sudo \
         python3 \
         python3-botocore \
         python3-yaml \
+        sudo \
     && rm -rf /var/lib/apt/lists/*
 
 # Envoy runs as UID 101, which is also how iptables tells its traffic from the
