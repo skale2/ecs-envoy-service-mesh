@@ -99,7 +99,7 @@ def test_a_failed_write_does_not_fail_the_pass(writer, monkeypatch):
     status_snapshot.write("b", "cluster", {}, {})  # no exception
 
 
-def test_routing_says_how_many_tasks_each_eds_shard_holds_and_when_it_was_written(writer):
+def test_routing_says_how_many_tasks_each_service_has_and_when_the_files_took_them(writer):
     at = datetime(2026, 11, 25, 5, 0, tzinfo=timezone.utc)
     snap = writer(FakeEcs([]), endpoints={"a": [{}, {}], "b": [{}]}, eds={"a": at})
     assert snap["routing"] == {"a": {"endpoints": 2, "edsAt": at.isoformat()}}

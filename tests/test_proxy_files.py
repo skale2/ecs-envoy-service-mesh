@@ -1,6 +1,8 @@
 """Per-service files: each proxy gets four files of its own,
 mesh/services/<proxy>/{cds,eds,lds,rds}.yaml, with only the services it
 calls, and polls those. Until it has any, it reads mesh/{cds,eds,lds,rds}.yaml."""
+import hashlib
+import io
 import os
 import sys
 import types
@@ -9,14 +11,77 @@ import pytest
 import yaml
 from botocore.exceptions import ClientError
 
-from test_per_service_xds import MESH, TASKS, XDS, FakeS3, service, task  # sets up the path and environment
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "envoy-sidecar"))
+HERE = os.path.dirname(__file__)
+for var in ("S3_BUCKET", "CLOUDMAP_NAMESPACE_ID", "REGISTRY_TABLE", "MESH_DOMAIN", "CLUSTER_ARN"):
+    os.environ.setdefault(var, "test")
+os.environ.setdefault("AWS_REGION", "us-west-2")
+os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
+sys.path.insert(0, os.path.join(HERE, "..", "xds-transformer"))
+sys.path.insert(0, os.path.join(HERE, "..", "envoy-sidecar"))
 import aws_io  # noqa: E402
 import envoy_config  # noqa: E402
 import refresh  # noqa: E402
 import transformer  # noqa: E402
 
+
+def md5(body):
+    return hashlib.md5(body).hexdigest()
+
+
+class FakeS3:
+    """A bucket in a dict, with S3's ETags (the MD5) and conditional GETs."""
+    exceptions = types.SimpleNamespace(ClientError=ClientError)
+
+    def __init__(self):
+        self.objects, self.calls, self.refuse = {}, [], set()
+
+    def put_object(self, Bucket, Key, Body, ContentType=None):
+        self.calls.append(("put", Key))
+        self.objects[Key] = Body
+
+    def delete_object(self, Bucket, Key):
+        self.calls.append(("delete", Key))
+        self.objects.pop(Key, None)
+
+    def head_object(self, Bucket, Key):
+        self.calls.append(("head", Key))
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        return {"ETag": f'"{md5(self.objects[Key])}"'}
+
+    def get_object(self, Bucket, Key, IfNoneMatch=None):
+        self.calls.append(("get", Key))
+        if Key in self.refuse:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        if IfNoneMatch == f'"{md5(self.objects[Key])}"':
+            raise ClientError({"Error": {"Code": "304"}}, "GetObject")
+        return {"Body": io.BytesIO(self.objects[Key])}
+
+    def get_paginator(self, op):
+        assert op == "list_objects_v2"
+
+        def paginate(Bucket, Prefix):
+            self.calls.append(("list", Prefix))
+            return [{"Contents": [{"Key": k, "ETag": f'"{md5(v)}"'}
+                                  for k, v in sorted(self.objects.items()) if k.startswith(Prefix)]}]
+        return types.SimpleNamespace(paginate=paginate)
+
+    def ops(self, kind):
+        return [key for op, key in self.calls if op == kind]
+
+
+def service(depends_on=None, proxy="envoy", address=None):
+    return {"status": "READY", "port": 8080, "proxy": proxy, "address": address, "dependsOn": depends_on}
+
+
+def task(ip, az="us-west-2a"):
+    return {"ip": ip, "port": 8080, "az": az}
+
+
+TASKS = {"a": [task("10.0.0.1")], "b": [task("10.0.0.2")], "c": [task("10.0.0.3", "us-west-2b")]}
+MESH = {"a": service(), "b": service(), "c": service()}
 OWN = "mesh/services"
 FOUR = ("eds.yaml", "cds.yaml", "lds.yaml", "rds.yaml")
 
@@ -34,9 +99,9 @@ def slept(monkeypatch):
     """Sleeps recorded rather than slept, and both sides on per-service files."""
     sleeps = []
     monkeypatch.setattr(transformer.time, "sleep", sleeps.append)
-    monkeypatch.setattr(transformer, "_last_publish", [float("-inf")])
     monkeypatch.setattr(transformer, "_written_at", {})
     monkeypatch.setattr(transformer, "_built", {})
+    monkeypatch.setattr(transformer, "_endpoints_at", {})
     monkeypatch.setattr(transformer, "PER_SERVICE", True)
     monkeypatch.setattr(transformer.status_snapshot, "write", lambda *args: None)
     monkeypatch.setattr(refresh, "PER_SERVICE", True)
@@ -133,7 +198,7 @@ def test_a_change_to_one_service_rewrites_only_the_files_that_include_it(s3, mon
     run(monkeypatch, s3, mesh, generators=["b-load", "c-load"])
     run(monkeypatch, s3, mesh, {**TASKS, "c": TASKS["c"] + [task("10.0.0.8")]}, generators=["b-load", "c-load"])
     assert sorted(own_puts(s3)) == sorted(f"{OWN}/{p}/eds.yaml" for p in ("b", "c", "c-load", "edge-proxy"))
-    assert "mesh/eds.yaml" in s3.ops("put") and f"{XDS}/services/c/eds.yaml" in s3.ops("put")  # and the mesh-wide
+    assert [k for k in s3.ops("put") if not k.startswith(OWN)] == ["mesh/eds.yaml"]  # and the whole mesh's
 
 
 def test_an_unchanged_pass_writes_nothing(s3, monkeypatch):
@@ -167,9 +232,7 @@ def test_endpoints_go_up_before_clusters_and_clusters_before_routes(s3, monkeypa
 def test_a_deleted_service_s_files_go_and_its_callers_lose_it(s3, monkeypatch):
     run(monkeypatch, s3, generators=["c-load"])
     run(monkeypatch, s3, {"a": service(), "b": service()}, generators=["c-load"])
-    assert sorted(s3.ops("delete")) == sorted([f"{OWN}/c/{n}" for n in FOUR] + [f"{OWN}/c-load/{n}" for n in FOUR]
-                                              + [f"{XDS}/services/c/cluster.yaml", f"{XDS}/services/c/eds.yaml",
-                                                 f"{XDS}/manifests/c-load.json.gz"])
+    assert sorted(s3.ops("delete")) == sorted([f"{OWN}/c/{n}" for n in FOUR] + [f"{OWN}/c-load/{n}" for n in FOUR])
     assert proxies(s3) == ["a", "b", "edge-proxy"] and clusters(files(s3, "a")["cds.yaml"]) == ["a", "b", "passthrough"]
 
 
@@ -178,25 +241,56 @@ def test_turned_off_the_transformer_removes_every_proxy_s_files(s3, monkeypatch)
     monkeypatch.setattr(transformer, "PER_SERVICE", False)
     run(monkeypatch, s3, generators=["b-load"])
     assert proxies(s3) == [] and own_puts(s3) == []
-    assert s3.objects["mesh/cds.yaml"] and f"{XDS}/manifest.json.gz" in s3.objects  # what the proxies fall back to
+    assert all(f"mesh/{name}" in s3.objects for name in FOUR)  # what the proxies fall back to
 
 
-def test_the_mesh_wide_files_and_shards_are_the_same_with_per_service_files_or_without(s3, monkeypatch):
+def test_the_whole_mesh_s_files_are_the_same_with_per_service_files_or_without(s3, monkeypatch):
     mesh = {**MESH, "a": service(["b"]), "lb": service(proxy="nlb", address="lb.example")}
     run(monkeypatch, s3, mesh, generators=["b-load"])
     on = {k: v for k, v in s3.objects.items() if not k.startswith(OWN + "/")}
     monkeypatch.setattr(transformer, "PER_SERVICE", False)
     s3.objects.clear()
     run(monkeypatch, s3, mesh, generators=["b-load"])
-    assert s3.objects == on
+    assert s3.objects == on and sorted(on) == [f"mesh/{name}" for name in sorted(FOUR)]
 
 
-def test_a_failed_write_of_these_files_still_lets_the_shards_through(s3, monkeypatch):
-    run(monkeypatch, s3)
-    monkeypatch.setattr(transformer, "publish_proxy_files", lambda *args: 1 / 0)
-    with pytest.raises(ZeroDivisionError):
-        run(monkeypatch, s3, tasks={**TASKS, "b": []})
-    assert f"{XDS}/services/b/eds.yaml" in s3.ops("put") and f"{XDS}/manifest.json.gz" in s3.ops("put")
+def test_a_task_listens_on_its_service_s_port_when_cloud_map_has_none(s3, monkeypatch):
+    """ECS registers no AWS_INSTANCE_PORT for the mesh's services, so a
+    service created with --port 9000 must get 9000 endpoints, not 8080."""
+    run(monkeypatch, s3, {"x": {**service(), "port": 9000}}, {"x": [{"ip": "10.0.0.6", "port": None, "az": "us-west-2a"}]})
+    for key in ("mesh/eds.yaml", f"{OWN}/x/eds.yaml"):
+        lb = yaml.safe_load(s3.objects[key])["resources"][0]["endpoints"][0]["lb_endpoints"][0]
+        assert lb["endpoint"]["address"]["socket_address"] == {"address": "10.0.0.6", "port_value": 9000}, key
+
+
+def test_the_registry_row_s_depends_on_is_read():
+    item = {"name": {"S": "a"}, "port": {"N": "8080"}, "dependsOn": {"L": [{"S": "b"}]}}
+    other = {"name": {"S": "b"}, "port": {"N": "8080"}}
+    pages = types.SimpleNamespace(paginate=lambda **kw: [{"Items": [item, other]}])
+    real, aws_io.dynamodb = aws_io.dynamodb, types.SimpleNamespace(get_paginator=lambda op: pages)
+    try:
+        registry = aws_io.read_registry("t")
+    finally:
+        aws_io.dynamodb = real
+    assert registry["a"]["dependsOn"] == ["b"] and registry["b"]["dependsOn"] is None
+
+
+def test_a_service_created_again_or_back_from_no_tasks_waits_for_its_routing_again(s3, monkeypatch):
+    """The status snapshot's edsAt is when the files first carried the
+    service's endpoints as they are now, so a name created again, or a service
+    whose tasks all went and came back, starts a fresh wait (GET /services:
+    READY SIDECAR_POLL_SECONDS after edsAt)."""
+    clock, seen = [100], []
+    monkeypatch.setattr(transformer, "datetime", types.SimpleNamespace(now=lambda tz=None: clock[0]))
+    monkeypatch.setattr(transformer.status_snapshot, "write",
+                        lambda bucket, cluster, endpoints, eds: seen.append(({n: len(t) for n, t in endpoints.items()}, eds)))
+    steps = [(MESH, TASKS), (MESH, TASKS), ({"b": service(), "c": service()}, TASKS), (MESH, TASKS),
+             (MESH, {**TASKS, "a": []}), (MESH, TASKS)]
+    for when, (services, tasks) in zip((100, 150, 200, 300, 400, 500), steps):
+        clock[0] = when
+        run(monkeypatch, s3, services=services, tasks=tasks)
+    a = [(endpoints.get("a"), eds.get("a")) for endpoints, eds in seen]
+    assert a == [(1, 100), (1, 100), (None, None), (1, 300), (0, 400), (1, 500)]
 
 
 def test_no_file_is_written_twice_in_a_second(s3, monkeypatch, slept):
@@ -207,10 +301,10 @@ def test_no_file_is_written_twice_in_a_second(s3, monkeypatch, slept):
     run(monkeypatch, s3, tasks={**TASKS, "b": []})
     clock[0] += 0.3
     run(monkeypatch, s3, tasks=TASKS)
-    assert slept == [pytest.approx(0.7), pytest.approx(0.7)]  # these files' wait, then the shards' floor
+    assert slept == [pytest.approx(0.7)]
     clock[0] += 5
     run(monkeypatch, s3, tasks={**TASKS, "b": []})
-    assert len(slept) == 2
+    assert slept == [pytest.approx(0.7)]
 
 
 # --------------------------------------------------------------------------- the sidecar

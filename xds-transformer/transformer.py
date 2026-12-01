@@ -5,23 +5,15 @@ are (AWS Cloud Map), turns that into Envoy's clusters, endpoints, listener and
 routes, and writes them to the S3 bucket, where every proxy in the mesh picks
 up its share.
 
-It writes the config three ways. Each proxy has four files of its own, with
-only the services it calls, and it polls those:
+It writes each proxy four files of its own, with only the services it calls,
+and the proxy polls those:
 
-  mesh/services/<proxy>/{eds,cds,lds,rds}.yaml
+  mesh/services/<proxy>/{cds,eds,lds,rds}.yaml
 
 A service's proxy gets what its row says it calls (dependsOn), or the whole
 mesh if it says nothing; a load generator, its target; the edge proxy, the
-whole mesh. mesh/{cds,eds,lds,rds}.yaml is the whole mesh in four files, for
-proxies from before per-service files. Under mesh/xds/ it is in shards that
-change only when their own service does, and a manifest names every shard's
-version, for proxies from before per-service files too:
-
-  mesh/xds/manifest.json.gz          every service, for any proxy
-  mesh/xds/manifests/<name>.json.gz  only what <name> calls, if its row says (dependsOn)
-  mesh/xds/base.yaml                 the listener, and what leaves the mesh
-  mesh/xds/services/<name>/eds.yaml      its endpoints
-  mesh/xds/services/<name>/cluster.yaml  its cluster, and the route to it
+whole mesh. It also writes the whole mesh's four files,
+mesh/{cds,eds,lds,rds}.yaml, which a proxy reads until it has its own.
 """
 
 import json
@@ -37,12 +29,7 @@ from envoy_config import (
     build_clusters_config,
     build_endpoints_config,
     build_listeners_config,
-    build_passthrough_cluster,
     build_routes_config,
-    passthrough_host,
-    route_configuration,
-    service_cluster,
-    service_host,
 )
 
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
@@ -91,7 +78,8 @@ def starting(service):
 
 
 def generate_and_upload(services):
-    """Write the four files to the S3 bucket, eds.yaml first.
+    """Write the whole mesh's four files, and each proxy's own, to S3,
+    endpoints first.
 
     Envoy rejects a cds.yaml that names a cluster whose endpoints aren't there
     yet, so a new service's endpoints go up before its cluster does.
@@ -111,10 +99,8 @@ def generate_and_upload(services):
     for name, body in proxy_files(tuple(names), endpoints, balanced).items():
         if aws_io.upload_if_changed(BUCKET, f"mesh/{name}", body):
             logger.info("uploaded mesh/%s", name)
-    try:
-        publish_proxy_files(services, names, endpoints, balanced)
-    finally:  # proxies from before per-service files get every change regardless
-        publish_shards(services, names, endpoints, balanced)
+    publish_proxy_files(services, names, endpoints, balanced)
+    status_snapshot.write(BUCKET, CLUSTER, endpoints, endpoints_written(endpoints))
 
 
 PROXY_FILES = "mesh/services"
@@ -122,8 +108,16 @@ EDGE_PROXY = "edge-proxy"
 # "0" turns the per-service files off: the transformer removes them, and every
 # proxy falls back to the mesh-wide config on its next poll.
 PER_SERVICE = os.environ.get("PER_SERVICE_XDS", "1") != "0"
-# When each per-service file was last written, so none is written twice in a second.
+# No file is written twice in less than this: a busy minute's events, each a
+# pass, still write any one file at most once a second.
+MIN_WRITE_SECONDS = 1.0
+# When each per-service file was last written.
 _written_at = {}
+# The ports the edge proxy's load balancer listens on. A call a service didn't
+# declare reaches the edge only on these, so a service on any other port is in
+# every service's scope, declared or not. The CDK app sets it from the edge
+# NLB's listeners (edgeProxyPorts in cdk/lib/mesh/mesh.ts).
+EDGE_PORTS = {int(p) for p in os.environ.get("EDGE_PORTS", "8080").split(",")}
 
 
 def publish_proxy_files(services, names, endpoints, balanced):
@@ -205,7 +199,7 @@ def put_paced(batch, etags):
     none of them was written less than a second ago."""
     changed = {key: body for key, body in batch.items() if etags.get(key) != aws_io.md5(body)}
     last = max((_written_at.get(key, float("-inf")) for key in changed), default=float("-inf"))
-    wait = last + MIN_PASS_SECONDS - time.monotonic()
+    wait = last + MIN_WRITE_SECONDS - time.monotonic()
     if wait > 0:
         time.sleep(wait)
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -215,80 +209,23 @@ def put_paced(batch, etags):
         logger.info("uploaded %s", key)
 
 
-XDS = "mesh/xds"
-# The sharded layout is written at most once a second: a busy minute's
-# events, each a pass, still write any one manifest no more often than that.
-MIN_PASS_SECONDS = 1.0
-_last_publish = [float("-inf")]
-# The ports the edge proxy's load balancer listens on. A call a service didn't
-# declare reaches the edge only on these, so a service on any other port is in
-# every service's own manifest, declared or not. The CDK app sets it from
-# the edge NLB's listeners (edgeProxyPorts in cdk/lib/mesh/mesh.ts).
-EDGE_PORTS = {int(p) for p in os.environ.get("EDGE_PORTS", "8080").split(",")}
+# When each service's endpoints, as they are now, first went into the files.
+_endpoints_at = {}
 
 
-def publish_shards(services, names, endpoints, balanced):
-    """The same config as shards, then the manifests that name them.
-
-    Shards go up before any manifest names them, and a proxy checks every
-    shard it fetches against its manifest, so it never installs half a change.
-    A service whose row says what it calls gets a manifest of its own, of those
-    services and itself (its own endpoints are its zone-aware local cluster);
-    a call to any other service takes the passthrough route to the edge proxy,
-    which has every service, so a missing dependency costs a hop, not the call.
-    """
-    wait = _last_publish[0] + MIN_PASS_SECONDS - time.monotonic()
-    if wait > 0:
-        time.sleep(wait)
-    _last_publish[0] = time.monotonic()
-    listing = aws_io.list_objects(BUCKET, XDS + "/")
-    etags = {key: etag for key, (etag, _) in listing.items()}
-    shards = {f"{XDS}/base.yaml": aws_io.dump({
-        "listeners": build_listeners_config(),
-        "routes": route_configuration(),
-        "passthrough": {"cluster": build_passthrough_cluster(), "route": passthrough_host()},
-    })}
-    versions = {}
-    for name in names:
-        cluster = aws_io.dump({"cluster": service_cluster(name, balanced), "route": service_host(name, MESH_DOMAIN)})
-        shards[f"{XDS}/services/{name}/cluster.yaml"] = cluster
-        eds = None
-        if name in endpoints:
-            eds = aws_io.dump(build_endpoints_config({name: endpoints[name]}, REGION))
-            shards[f"{XDS}/services/{name}/eds.yaml"] = eds
-        versions[name] = [eds and aws_io.version(eds), aws_io.version(cluster)]
-    base = aws_io.version(shards[f"{XDS}/base.yaml"])
-
-    off_edge = {name for name in names if services[name]["port"] not in EDGE_PORTS}
-    scoped = {name: set(s["dependsOn"]) | {name} | off_edge for name, s in services.items()
-              if s.get("dependsOn") is not None and s["proxy"] == "envoy"}
-    # A load generator, <target>-load, calls its target and nothing else, so
-    # only the edge proxy and services that say nothing read every shard.
-    for name in aws_io.namespace_names(NAMESPACE_ID):
-        if name.endswith("-load") and name[:-len("-load")] in names:
-            scoped[name] = {name[:-len("-load")]}
-    manifests = {f"{XDS}/manifests/{name}.json.gz": aws_io.pack(
-        {"base": base, "services": {n: v for n, v in versions.items() if n in scope}})
-        for name, scope in sorted(scoped.items())}
-    mesh = {f"{XDS}/manifest.json.gz": aws_io.pack({"base": base, "services": versions, "scoped": sorted(scoped)})}
-
-    # Shards, then each service's own manifest, then the mesh-wide one, which
-    # is what tells a proxy that it has a manifest of its own.
-    written = set()
-    for batch in (shards, manifests, mesh):
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            for key, put in zip(batch, pool.map(lambda kv: aws_io.put_if_changed(BUCKET, *kv, etags), batch.items())):
-                if put:
-                    written.add(key)
-                    logger.info("uploaded %s", key)
-    for key in sorted(set(etags) - set(shards) - set(manifests) - set(mesh)):
-        aws_io.delete(BUCKET, key)
-        logger.info("removed %s", key)
+def endpoints_written(endpoints):
+    """{service: when its endpoints, as they are now, were written}, for the
+    status snapshot: the API counts a new service routed once that is a
+    sidecar's poll ago. A service whose endpoints change, or that goes and
+    comes back, starts again. A new container starts every one again."""
     now = datetime.now(timezone.utc)
-    eds_written = {name: now if key in written else listing[key][1]
-                   for name in endpoints for key in [f"{XDS}/services/{name}/eds.yaml"]
-                   if key in written or (key in listing and listing[key][1])}
-    status_snapshot.write(BUCKET, CLUSTER, endpoints, eds_written)
+    for name in set(_endpoints_at) - set(endpoints):
+        del _endpoints_at[name]
+    for name, tasks in endpoints.items():
+        version = json.dumps(tasks, sort_keys=True)
+        if _endpoints_at.get(name, (None,))[0] != version:
+            _endpoints_at[name] = (version, now)
+    return {name: at for name, (_, at) in _endpoints_at.items()}
 
 
 def load_balancer_addresses(services):

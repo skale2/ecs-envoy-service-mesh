@@ -71,7 +71,7 @@ CLUSTER = os.environ["CLUSTER"]
 MESH_DOMAIN = os.environ["MESH_DOMAIN"]
 COMMAND_OUTPUT_BUCKET = os.environ["COMMAND_OUTPUT_BUCKET"]
 COMMAND_OUTPUT_PREFIX = os.environ["COMMAND_OUTPUT_PREFIX"]
-# Where the transformer writes each service's endpoints (mesh/xds/services/).
+# Where the transformer writes the mesh's config, and its status snapshot.
 XDS_BUCKET = os.environ.get("XDS_BUCKET", "")
 DEFAULT_PORT = 8080
 # Most tasks one service or load test can have; the templates' DesiredCount
@@ -487,10 +487,10 @@ def _snapshot():
 
 def _counts_and_routed(items, ecs_counts):
     """({name: {desired, running}}, {routed names}, stale) for these registry
-    rows, from a current snapshot. A service is routed once its eds shard has
-    a task and was written SIDECAR_POLL_SECONDS ago; a shard is rewritten
-    whenever its tasks change and removed with its service, so a name
-    created again waits again. Without a current snapshot the counts come from
+    rows, from a current snapshot. A service is routed once it has a task and
+    the files first carried its endpoints SIDECAR_POLL_SECONDS ago; that time
+    starts again whenever its tasks change or it goes, so a name created
+    again waits again. Without a current snapshot the counts come from
     ECS as before and nothing is routed early (the stack makes the row READY);
     if ECS throttles that, the last snapshot answers, marked stale."""
     names = [item["name"]["S"] for item in items]

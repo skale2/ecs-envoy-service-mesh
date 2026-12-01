@@ -8,7 +8,7 @@ writes the answer to one object the API reads instead:
 
   {"at": <this pass>, "countsAt": <when ECS was last asked>,
    "ecs": {<service>: {"desired", "running", "pending", "rollout", "deployments"}},
-   "routing": {<service>: {"endpoints": <tasks in its eds shard>, "edsAt": <when that shard was written>}}}
+   "routing": {<service>: {"endpoints": <its tasks>, "edsAt": <when the files first carried them>}}}
 
 Nothing that routes traffic reads it: a failed write costs only freshness.
 """
@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 
 def write(bucket, cluster, endpoints, eds_written):
     """Write the snapshot. `endpoints` is this pass's {service: [task, ...]};
-    `eds_written` is {service: datetime} for every service with an eds shard."""
+    `eds_written` is {service: datetime}, when the files first carried its
+    endpoints as they are now."""
     now = datetime.now(timezone.utc)
     if time.monotonic() - _counts["sweptAt"] >= MIN_SWEEP_SECONDS:
         _counts["sweptAt"] = time.monotonic()

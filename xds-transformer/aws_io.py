@@ -1,8 +1,6 @@
 """The transformer's reads and writes: the registry, AWS Cloud Map, Amazon ECS and S3."""
 
-import gzip
 import hashlib
-import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -154,17 +152,6 @@ def dump(content):
     return yaml.safe_dump(content, sort_keys=False, indent=4).encode()
 
 
-def pack(manifest):
-    """A manifest's bytes: compact JSON, gzipped with no timestamp, so the same
-    manifest is always the same bytes and keeps its ETag."""
-    return gzip.compress(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode(), mtime=0)
-
-
-def version(body):
-    """What a manifest says a shard is: enough of its MD5 to tell a change."""
-    return md5(body)[:8]
-
-
 def service_counts(cluster):
     """{service: {"desired", "running", "pending", "rollout", "deployments"}} for every
     ECS service in the cluster, named as the registry names it (no "service-")."""
@@ -179,12 +166,6 @@ def service_counts(cluster):
             "desired": svc["desiredCount"], "running": svc["runningCount"], "pending": svc["pendingCount"],
             "rollout": primary.get("rolloutState"), "deployments": len(svc.get("deployments", []))}
     return counts
-
-
-def list_objects(bucket, prefix):
-    """{key: (ETag, LastModified)} for every object under the prefix, one LIST per 1,000."""
-    return {o["Key"]: (o["ETag"].strip('"'), o.get("LastModified"))
-            for o in paginate(s3, "list_objects_v2", "Contents", Bucket=bucket, Prefix=prefix)}
 
 
 def list_etags(bucket, prefix):

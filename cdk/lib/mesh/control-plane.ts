@@ -25,7 +25,7 @@ export interface MeshControlPlaneProps {
   /**
    * The ports the edge proxy's load balancer listens on. A call a service
    * didn't declare (dependsOn) reaches the edge only on these, so the
-   * transformer puts a service on any other port in every scoped manifest.
+   * transformer puts a service on any other port in every scoped service's config.
    */
   readonly edgePorts: number[];
 }
