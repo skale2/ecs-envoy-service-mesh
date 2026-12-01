@@ -420,11 +420,27 @@ def test_a_post_on_a_deleting_service_is_refused(mesh):
     assert code == 409 and "being deleted" in out["error"]
 
 
-def test_a_load_test_needs_its_target_ready(mesh):
+def test_a_load_test_can_start_while_its_target_is_still_being_created(mesh):
     api("POST", "one")
     resp = handler.create_load("mx-a", {"tps": 10})
+    body = json.loads(resp["body"])
+    assert (resp["statusCode"], body["status"], body["targetStatus"]) == (202, "STARTING", "CREATING")
+    assert mesh.cfn.calls[-1][2]["Target"] == "mx-a" and mesh.cfn.calls[-1][2]["TargetPort"] == "8080"
+
+
+@pytest.mark.parametrize("stack_status, row_status", [("DELETE_IN_PROGRESS", "DELETING"), ("CREATE_FAILED", "FAILED")])
+def test_a_load_test_against_a_service_going_or_failed_is_refused(mesh, stack_status, row_status):
+    api("POST", "one")
+    stack_says(mesh, stack_status)
+    resp = handler.create_load("mx-a", {"tps": 10})
     assert (resp["statusCode"], json.loads(resp["body"])["error"]) == (
-        409, "service 'mx-a' is CREATING; a load test needs it READY")
+        409, f"service 'mx-a' is {row_status}; a load test needs it created or on its way")
+
+
+def test_a_load_test_needs_its_target_in_the_registry_with_a_port(mesh):
+    assert handler.create_load("mx-nope", {"tps": 10})["statusCode"] == 404
+    mesh.ddb.put_item(TableName="registry", Item={"name": {"S": "mx-a"}, "status": {"S": "CREATING"}})
+    assert handler.create_load("mx-a", {"tps": 10})["statusCode"] == 409
 
 
 def test_the_row_s_image_is_what_the_stack_runs(mesh):

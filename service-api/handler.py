@@ -1113,8 +1113,10 @@ def create_load(target, body):
         return _resp(404, {"error": f"service '{target}' is not in the mesh"})
     counts, routed, _ = _counts_and_routed([row], _task_counts)
     status = _status(row, counts, routed)
-    if status not in ("READY", "UPDATING") or "port" not in row:
-        return _resp(409, {"error": f"service '{target}' is {status}; a load test needs it READY"})
+    # A target still being created is fine: its generators' requests fail
+    # until the mesh routes it, and the results show that as errors.
+    if status not in ("CREATING", "READY", "UPDATING") or "port" not in row:
+        return _resp(409, {"error": f"service '{target}' is {status}; a load test needs it created or on its way"})
     path = body.get("path", "/")
     if not isinstance(path, str) or not PATH_RE.match(path):
         raise BadRequest("path must be a URL path, like /forward/predict")
@@ -1139,7 +1141,7 @@ def create_load(target, body):
         ContainerCpu=_generator_cpu(task_tps),
     )
     summary = {"target": target, "service": f"{target}-load", "tps": tps, "tasks": tasks,
-               "taskTps": task_tps, "taskCpu": 2 * _generator_cpu(task_tps) + 64}
+               "taskTps": task_tps, "taskCpu": 2 * _generator_cpu(task_tps) + 64, "targetStatus": status}
     if _create_stack(f"mesh-load-{target}", LOAD_TEMPLATE_URL, **params):
         return _resp(202, {**summary, "status": "STARTING"})
     return _replace_load(target, params, summary)
