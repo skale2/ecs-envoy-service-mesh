@@ -989,6 +989,13 @@ def _percentile(buckets, p):
     return round(buckets[-1][1] * 1000, 2) if buckets else 0
 
 
+# A generator writes a line of results per 30-second window, each ending on
+# a :00 or :30 (sample-services/load/entrypoint.sh).
+WINDOW_SECONDS = 30
+# The most log streams one FilterLogEvents call takes.
+MAX_LOG_STREAMS = 100
+
+
 def _window(slot, lines):
     """One 30-second window from every task's result for it.
 
@@ -1003,7 +1010,7 @@ def _window(slot, lines):
     else:
         pct = {p["Percentile"]: round(p["Value"] * 1000, 2) for p in lines[0]["Percentiles"]}
     return {
-        "at": datetime.fromtimestamp(slot - 30, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "at": datetime.fromtimestamp(slot - WINDOW_SECONDS, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "achievedTps": round(sum(line["ActualQPS"] for line in lines), 1),
         "p50Ms": pct[50], "p90Ms": pct[90], "p99Ms": pct[99], "p999Ms": pct[99.9],
         "calls": calls,
@@ -1027,32 +1034,43 @@ def _windows(target, since, tasks, limit=10, replaced=False):
     window or two, at the old settings, while one that only adds tasks keeps
     the old ones running.
     """
-    slots = defaultdict(list)
-    group = f"/ecs/{MESH_DOMAIN}/{target}-load"
-    try:
-        chunks = [{"logStreamNamePrefix": "app/"}]
-        if replaced:
-            try:
-                running = [arn.rsplit("/", 1)[1] for page in ecs.get_paginator("list_tasks").paginate(
-                               cluster=CLUSTER, serviceName=f"service-{target}-load", desiredStatus="RUNNING")
-                           for arn in page["taskArns"]]
-            except ecs.exceptions.ServiceNotFoundException:
-                running = []  # the stack is deleting the test, or hasn't created its service yet
-            streams = [f"app/app/{task_id}" for task_id in running]
-            chunks = [{"logStreamNames": streams[i:i + 100]} for i in range(0, len(streams), 100)]
-        start = int(max(since.timestamp(), time.time() - (limit + 2) * 30) * 1000)
-        for event in (event for chunk in chunks for event in _log_events(group, start, chunk)):
-            try:
-                line = json.loads(event["message"])
-                end = _epoch(line["StartTime"]) + line.get("ActualDuration", 30e9) / 1e9
-                slots[round(end / 30) * 30].append(line)
-            except (ValueError, KeyError, TypeError):
-                pass  # not a result line
-    except logs.exceptions.ResourceNotFoundException:
-        pass  # the stack hasn't created its log group yet
+    chunks = _running_generator_streams(target) if replaced else [{"logStreamNamePrefix": "app/"}]
+    start = int(max(since.timestamp(), time.time() - (limit + 2) * WINDOW_SECONDS) * 1000)
+    slots = _results_by_window_end(f"/ecs/{MESH_DOMAIN}/{target}-load", start, chunks)
     windows = [_window(slot, lines) for slot, lines in sorted(slots.items())
                if len(lines) >= tasks or slot < time.time() - 20]
     return windows[-limit:]
+
+
+def _running_generator_streams(target):
+    """The log streams of the load test's generators ECS runs now, in chunks
+    of as many as one FilterLogEvents call takes."""
+    try:
+        running = [arn.rsplit("/", 1)[1] for page in ecs.get_paginator("list_tasks").paginate(
+                       cluster=CLUSTER, serviceName=f"service-{target}-load", desiredStatus="RUNNING")
+                   for arn in page["taskArns"]]
+    except ecs.exceptions.ServiceNotFoundException:
+        running = []  # the stack is deleting the test, or hasn't created its service yet
+    streams = [f"app/app/{task_id}" for task_id in running]
+    return [{"logStreamNames": streams[i:i + MAX_LOG_STREAMS]} for i in range(0, len(streams), MAX_LOG_STREAMS)]
+
+
+def _results_by_window_end(group, start, chunks):
+    """{the :00 or :30 a window ended on: [each task's result line for it]},
+    from the result lines the generators wrote to the log group since `start`."""
+    slots = defaultdict(list)
+    try:
+        for chunk in chunks:
+            for event in _log_events(group, start, chunk):
+                try:
+                    line = json.loads(event["message"])
+                    end = _epoch(line["StartTime"]) + line.get("ActualDuration", WINDOW_SECONDS * 1e9) / 1e9
+                    slots[round(end / WINDOW_SECONDS) * WINDOW_SECONDS].append(line)
+                except (ValueError, KeyError, TypeError):
+                    pass  # not a result line
+    except logs.exceptions.ResourceNotFoundException:
+        pass  # the stack hasn't created its log group yet
+    return slots
 
 
 def _log_events(group, start, chunk):
