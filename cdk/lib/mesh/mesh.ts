@@ -37,7 +37,12 @@ export interface MeshProps {
    * to launch. Default 100.
    */
   readonly targetCapacityPercent?: number;
-  /** Ports the edge proxy accepts external traffic on. */
+  /**
+   * Ports the edge proxy accepts traffic on, an NLB listener each: every port
+   * a service is exposed on. Declared rather than discovered from the
+   * services, because an NLB listener belongs to the mesh and a service
+   * created later through the API cannot add one to it. Default 8080.
+   */
   readonly edgeProxyPorts?: number[];
   /**
    * A second, smaller pool of hosts for latency measurements: a non-burstable
@@ -92,13 +97,12 @@ export class Mesh extends Construct {
   /** Where the hosts' SSM agent writes a command's whole output, under `prefix`. */
   public readonly commandOutput: { bucket: s3.IBucket; prefix: string };
 
-  private readonly _edgeProxy: MeshEdgeProxy;
-
   constructor(scope: Construct, id: string, props: MeshProps) {
     super(scope, id);
 
     const { vpc } = props;
     const meshDomain = `${props.prefix}.mesh`;
+    const edgePorts = props.edgeProxyPorts ?? [DEFAULT_APP_PORT];
 
     // -------------------------------------------------------
     // SSM VPC endpoints (required for ECS Exec in private subnets)
@@ -269,7 +273,7 @@ export class Mesh extends Construct {
       meshDomain,
       prefix: props.prefix,
       clusterArn: this.cluster.clusterArn,
-      edgePorts: props.edgeProxyPorts ?? [DEFAULT_APP_PORT],
+      edgePorts,
     });
     this.registryTable = controlPlane.registryTable;
     this.registryWriter = controlPlane.registryWriter;
@@ -324,7 +328,7 @@ export class Mesh extends Construct {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
-    this._edgeProxy = new MeshEdgeProxy(this, 'EdgeProxy', {
+    const edgeProxy = new MeshEdgeProxy(this, 'EdgeProxy', {
       vpc,
       cluster: this.cluster,
       capacityProvider: this.capacityProvider.capacityProviderName,
@@ -335,8 +339,9 @@ export class Mesh extends Construct {
       xdsBucketName: controlPlane.xdsBucket.bucketName,
       envoyImage: envoySidecarImage,
       logGroup: edgeLogGroup,
+      ports: edgePorts,
     });
-    this.nlb = this._edgeProxy.nlb;
+    this.nlb = edgeProxy.nlb;
 
     // -------------------------------------------------------
     // Outputs
@@ -354,7 +359,7 @@ export class Mesh extends Construct {
       description: 'AWS Cloud Map namespace ID',
     });
     new cdk.CfnOutput(this, 'EndpointServiceName', {
-      value: this._edgeProxy.endpointService.vpcEndpointServiceName,
+      value: edgeProxy.endpointService.vpcEndpointServiceName,
       description: 'Edge proxy PrivateLink endpoint service name, for interface endpoints in other VPCs',
     });
 
@@ -406,7 +411,7 @@ export class Mesh extends Construct {
     // per-service templates. Callers in other VPCs read it instead.
     new ssm.StringParameter(this, 'ParamendpointServiceName', {
       parameterName: meshRefParameterName(props.prefix, 'endpointServiceName'),
-      stringValue: this._edgeProxy.endpointService.vpcEndpointServiceName,
+      stringValue: edgeProxy.endpointService.vpcEndpointServiceName,
     });
     // Also not a MeshRef field: a service stack points its
     // MeshcapacityProvider parameter at this name to run on the latency pool.
@@ -416,14 +421,5 @@ export class Mesh extends Construct {
         stringValue: this.perfCapacityProvider.capacityProviderName,
       });
     }
-
-    // The edge proxy needs an NLB listener on every port a service is
-    // exposed on. They are declared here rather than discovered from the
-    // services, because an NLB listener belongs to the mesh and a service
-    // created later through the API cannot add one to it.
-    for (const port of props.edgeProxyPorts ?? [DEFAULT_APP_PORT]) {
-      this._edgeProxy.addListenerForPort(port);
-    }
   }
-
 }

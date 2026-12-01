@@ -38,6 +38,8 @@ export interface MeshEdgeProxyProps {
   readonly envoyImage: ecr_assets.DockerImageAsset;
   /** Where Envoy and the metrics agent write their logs. */
   readonly logGroup: logs.ILogGroup;
+  /** The ports the NLB listens on, each forwarding to Envoy's listener. */
+  readonly ports: number[];
 }
 
 /**
@@ -62,7 +64,6 @@ export class MeshEdgeProxy extends Construct {
   constructor(scope: Construct, id: string, props: MeshEdgeProxyProps) {
     super(scope, id);
 
-    const mesh = props;
     const region = cdk.Stack.of(this).region;
 
     // Edge proxy task definition: Envoy only, no app container, no iptables.
@@ -70,21 +71,21 @@ export class MeshEdgeProxy extends Construct {
     // the edge proxy skips iptables setup entirely (SIDECAR='0').
     const taskDef = new ecs.Ec2TaskDefinition(this, 'TaskDef', {
       networkMode: ecs.NetworkMode.AWS_VPC,
-      executionRole: mesh.executionRole,
-      taskRole: mesh.taskRole,
+      executionRole: props.executionRole,
+      taskRole: props.taskRole,
     });
 
     const envoyLinuxParams = new ecs.LinuxParameters(this, 'EnvoyLinuxParams', {
       initProcessEnabled: true,
     });
     taskDef.addContainer('envoy', {
-      image: ecs.ContainerImage.fromDockerImageAsset(mesh.envoyImage),
+      image: ecs.ContainerImage.fromDockerImageAsset(props.envoyImage),
       essential: true,
       memoryLimitMiB: 512,
       cpu: 512,
       linuxParameters: envoyLinuxParams,
       environment: {
-        S3_BUCKET: mesh.xdsBucketName,
+        S3_BUCKET: props.xdsBucketName,
         SERVICE_NAME: 'edge-proxy',
         // SIDECAR='0' tells the entrypoint script to skip iptables setup.
         // The edge proxy receives traffic directly on its listener port
@@ -109,7 +110,7 @@ export class MeshEdgeProxy extends Construct {
       // root privileges. The entrypoint skips iptables when SIDECAR='0',
       // so running as non-root from the start is safe.
       user: '101',
-      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'envoy', logGroup: mesh.logGroup }),
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'envoy', logGroup: props.logGroup }),
     });
 
     // CloudWatch agent: receives DogStatsD metrics from Envoy over UDP.
@@ -119,27 +120,27 @@ export class MeshEdgeProxy extends Construct {
       cpu: CLOUDWATCH_AGENT_CPU,
       environment: { CW_CONFIG_CONTENT: CLOUDWATCH_AGENT_CONFIG },
       portMappings: [{ containerPort: CLOUDWATCH_STATSD_PORT, protocol: ecs.Protocol.UDP }],
-      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'cw-agent', logGroup: mesh.logGroup }),
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'cw-agent', logGroup: props.logGroup }),
     });
 
     // AWS Cloud Map service for API-based discovery (HTTP namespace, no DNS)
     const cmService = new servicediscovery.Service(this, 'CloudMapService', {
-      namespace: mesh.namespace,
+      namespace: props.namespace,
       name: 'edge-proxy',
     });
 
     this.ecsService = new ecs.Ec2Service(this, 'Service', {
-      cluster: mesh.cluster,
+      cluster: props.cluster,
       serviceName: 'edge-proxy',
       taskDefinition: taskDef,
       // One task per AZ, so losing a task or a host leaves the other one
       // serving while ECS replaces it; ECS spreads a service's tasks across AZs.
       desiredCount: 2,
-      capacityProviderStrategies: [{ capacityProvider: mesh.capacityProvider, weight: 1 }],
+      capacityProviderStrategies: [{ capacityProvider: props.capacityProvider, weight: 1 }],
       enableExecuteCommand: true,
       minHealthyPercent: 100,
       maxHealthyPercent: 200,
-      securityGroups: [mesh.taskSecurityGroup],
+      securityGroups: [props.taskSecurityGroup],
     });
     this.ecsService.associateCloudMapService({ service: cmService });
 
@@ -167,48 +168,32 @@ export class MeshEdgeProxy extends Construct {
       acceptanceRequired: false,
       allowedPrincipals: [new iam.AccountRootPrincipal()],
     });
-  }
 
-  private readonly _listenerPorts = new Set<number>();
-  private _targetGroup?: elbv2.NetworkTargetGroup;
-
-  /** Lazily create a single shared target group for all NLB listeners. */
-  private getTargetGroup(): elbv2.NetworkTargetGroup {
-    if (!this._targetGroup) {
-      this._targetGroup = new elbv2.NetworkTargetGroup(this, 'EnvoyTargetGroup', {
-        vpc: this.nlb.vpc!,
-        port: ENVOY_LISTENER_PORT,
-        protocol: elbv2.Protocol.TCP,
-        targets: [
-          this.ecsService.loadBalancerTarget({
-            containerName: 'envoy',
-            containerPort: ENVOY_LISTENER_PORT,
-          }),
-        ],
-        healthCheck: {
-          protocol: elbv2.Protocol.HTTP,
-          port: String(ENVOY_ADMIN_PORT),
-          path: '/ready',
-          interval: cdk.Duration.seconds(30),
-          healthyThresholdCount: 2,
-          unhealthyThresholdCount: 3,
-        },
-      });
+    // One target group, Envoy's listener, behind a listener on each port.
+    const targetGroup = new elbv2.NetworkTargetGroup(this, 'EnvoyTargetGroup', {
+      vpc: props.vpc,
+      port: ENVOY_LISTENER_PORT,
+      protocol: elbv2.Protocol.TCP,
+      targets: [
+        this.ecsService.loadBalancerTarget({
+          containerName: 'envoy',
+          containerPort: ENVOY_LISTENER_PORT,
+        }),
+      ],
+      healthCheck: {
+        protocol: elbv2.Protocol.HTTP,
+        port: String(ENVOY_ADMIN_PORT),
+        path: '/ready',
+        interval: cdk.Duration.seconds(30),
+        healthyThresholdCount: 2,
+        unhealthyThresholdCount: 3,
+      },
+    });
+    for (const port of new Set(props.ports)) {
+      // nosec: This demo does not implement TLS termination on the NLB, but it can
+      // be easily extended by adding an ACM certificate and switching to TLS protocol.
+      const listener = this.nlb.addListener(`Listener${port}`, { port });
+      listener.addTargetGroups(`Target${port}`, targetGroup);
     }
-    return this._targetGroup;
-  }
-
-  /**
-   * Add an NLB listener for the given port if one doesn't already exist.
-   * All listeners forward to a shared target group on Envoy port 15000.
-   */
-  addListenerForPort(port: number) {
-    if (this._listenerPorts.has(port)) return;
-    this._listenerPorts.add(port);
-
-    // nosec: This demo does not implement TLS termination on the NLB, but it can
-    // be easily extended by adding an ACM certificate and switching to TLS protocol.
-    const listener = this.nlb.addListener(`Listener${port}`, { port });
-    listener.addTargetGroups(`Target${port}`, this.getTargetGroup());
   }
 }
