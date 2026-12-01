@@ -802,6 +802,8 @@ DOCKER_GONE = re.compile(r"^Error response from daemon: (No such container|[Cc]o
 # output's by about 2 s, so the looks come every 0.15-0.2 s from 0.45 s to
 # 1.85 s; then the gaps widen.
 POLL_SECONDS = (0.45, 0.15, 0.15, 0.15, 0.15, 0.2, 0.2, 0.2, 0.2, 0.3, 0.5)
+# API Gateway gives up at 29 s, so polling stops well before that.
+POLL_DEADLINE_SECONDS = 22
 
 
 def _run(task, cmd, listing=None, container="app"):
@@ -809,33 +811,51 @@ def _run(task, cmd, listing=None, container="app"):
     if the task's container or host is gone (and the cached lookups with it)."""
     try:
         instance_id = _instance_id(task["containerInstanceArn"])
-        if listing:
-            # As root, with the envoy container's NET_ADMIN. Every word is one
-            # _iptables allows, and no shell reads them in the container.
-            line = f"docker exec -u 0 {_container(task, 'envoy')['runtimeId']} {' '.join(listing)}"
-        else:
-            # The command goes to `sh -c` inside the container as one argument, so
-            # pipes and quoting behave as they would in a local shell.
-            quoted = "'" + cmd.replace("'", "'\\''") + "'"
-            user = f"-u {ENVOY_EXEC_USER} " if container == "envoy" else ""
-            line = f"docker exec {user}{_container(task, container)['runtimeId']} sh -c {quoted}"
-        command_id = ssm.send_command(
-            InstanceIds=[instance_id],
-            DocumentName="AWS-RunShellScript",
-            Parameters={"commands": [line]},
-            TimeoutSeconds=30,
-            OutputS3BucketName=COMMAND_OUTPUT_BUCKET,
-            OutputS3KeyPrefix=COMMAND_OUTPUT_PREFIX,
-        )["Command"]["CommandId"]
+        command_id = _send_command(instance_id, _docker_exec(task, cmd, listing, container))
     except ssm.exceptions.InvalidInstanceId:
         _forget_task(task)
         return None
     except Exception:
         _forget_task(task)
         raise
+    inv = _wait_for_invocation(command_id, instance_id)
+    # Docker's own error for a container that has stopped, or been removed
+    # since, at the start of a line: not the command's output saying the same.
+    if DOCKER_GONE.search(inv.get("StandardErrorContent", "")):
+        _forget_task(task)
+        return None
+    return inv
 
-    # API Gateway gives up at 29s, so stop polling well before that.
-    deadline, inv, step = time.time() + 22, {}, 0
+
+def _docker_exec(task, cmd, listing, container):
+    """The host's command line that runs cmd in the task's container."""
+    if listing:
+        # As root, with the envoy container's NET_ADMIN. Every word is one
+        # _iptables allows, and no shell reads them in the container.
+        return f"docker exec -u 0 {_container(task, 'envoy')['runtimeId']} {' '.join(listing)}"
+    # The command goes to `sh -c` inside the container as one argument, so
+    # pipes and quoting behave as they would in a local shell.
+    quoted = "'" + cmd.replace("'", "'\\''") + "'"
+    user = f"-u {ENVOY_EXEC_USER} " if container == "envoy" else ""
+    return f"docker exec {user}{_container(task, container)['runtimeId']} sh -c {quoted}"
+
+
+def _send_command(instance_id, line):
+    """Run the line on the host through SSM; the command's ID."""
+    return ssm.send_command(
+        InstanceIds=[instance_id],
+        DocumentName="AWS-RunShellScript",
+        Parameters={"commands": [line]},
+        TimeoutSeconds=30,
+        OutputS3BucketName=COMMAND_OUTPUT_BUCKET,
+        OutputS3KeyPrefix=COMMAND_OUTPUT_PREFIX,
+    )["Command"]["CommandId"]
+
+
+def _wait_for_invocation(command_id, instance_id):
+    """The command's invocation once it has finished, or as far as it got by
+    POLL_DEADLINE_SECONDS; {} if SSM never had one to show."""
+    deadline, inv, step = time.time() + POLL_DEADLINE_SECONDS, {}, 0
     while time.time() < deadline:
         time.sleep(POLL_SECONDS[step] if step < len(POLL_SECONDS) else 1)
         step += 1
@@ -850,11 +870,6 @@ def _run(task, cmd, listing=None, container="app"):
             continue
         if inv["Status"] in ("Success", "Failed", "Cancelled", "TimedOut"):
             break
-    # Docker's own error for a container that has stopped, or been removed
-    # since, at the start of a line: not the command's output saying the same.
-    if DOCKER_GONE.search(inv.get("StandardErrorContent", "")):
-        _forget_task(task)
-        return None
     return inv
 
 
