@@ -20,12 +20,12 @@ FIRST, SECOND, STOPPED, OTHER = "0b4bd93cceac4df3901e47bea90a228b", "37bd0cbe871
     "56f98b8dd8f94eb9b984ab977c640019", "d5361d16d32744558e3c4f5b17369f99"
 
 
-def task(task_id, ip, az, service="envoy-b", status="RUNNING", app_id="a7286"):
+def task(task_id, ip, az, service="envoy-b", status="RUNNING", app_id="a7286", last=None):
     """The fields describe_tasks returns that execute reads."""
     return {
         "taskArn": f"arn:aws:ecs:us-west-2:123456789012:task/demo-envoy-mesh/{task_id}",
         "group": f"service:service-{service}",
-        "lastStatus": status, "desiredStatus": status,
+        "lastStatus": last or status, "desiredStatus": status,
         "availabilityZone": az,
         "containerInstanceArn": "arn:aws:ecs:us-west-2:123456789012:container-instance/ci",
         "attachments": [{"type": "ElasticNetworkInterface", "details": [
@@ -70,6 +70,35 @@ def ecs(monkeypatch):
 def test_without_a_task_the_service_s_first_running_task():
     picked, error = handler._pick_task("envoy-b", None)
     assert error is None and picked["taskArn"].endswith(FIRST)
+
+
+PENDING = "1a2b3c4d5e6f40718293a4b5c6d7e8f9"
+
+
+def test_a_task_ecs_has_placed_but_not_started_is_passed_over(ecs):
+    ecs.tasks = {PENDING: task(PENDING, "10.0.44.9", "us-west-2b", last="PENDING"), **ecs.tasks}  # listed first
+    picked, error = handler._pick_task("envoy-b", None)
+    assert error is None and picked["taskArn"].endswith(FIRST)
+
+
+def test_with_every_task_still_starting_it_is_a_409_in_words(ecs):
+    ecs.tasks = {PENDING: task(PENDING, "10.0.44.9", "us-west-2b", last="PENDING")}
+    picked, error = handler._pick_task("envoy-b", None)
+    assert picked is None and error["statusCode"] == 409
+    assert json.loads(error["body"])["error"] == "no task of service 'envoy-b' is running yet; try again in a few seconds"
+
+
+def test_opening_and_going_on_use_the_same_test(ecs, monkeypatch):
+    """A session opens on the task the unpinned pick returns, then pins it:
+    both must agree on which tasks a command can run on."""
+    seen = []
+    real = handler._runnable
+    monkeypatch.setattr(handler, "_runnable", lambda t, name: seen.append(t["taskArn"][-32:]) or real(t, name))
+    ecs.tasks = {PENDING: task(PENDING, "10.0.44.9", "us-west-2b", last="PENDING"), **ecs.tasks}
+    opened, _ = handler._pick_task("envoy-b", None)
+    pinned, error = handler._pick_task("envoy-b", opened["taskArn"][-32:])
+    assert error is None and pinned["taskArn"] == opened["taskArn"] and seen == [PENDING, FIRST, FIRST]
+    assert handler._pick_task("envoy-b", PENDING)[1]["statusCode"] == 404
 
 
 def test_a_named_task_is_exactly_that_task():

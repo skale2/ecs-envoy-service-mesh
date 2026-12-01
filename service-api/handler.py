@@ -691,11 +691,21 @@ EXEC_CONTAINERS = ("app", "envoy")
 ENVOY_EXEC_USER = "65534:65534"
 
 
-def _pick_task(name, task_id):
-    """(task, None) for the task to run on, or (None, a 404 response).
+def _runnable(task, name):
+    """Whether the task is one of this service's that ECS runs. ECS lists a
+    task it has only placed (PENDING) as desired RUNNING, and its containers
+    already have IDs, so the task's own status decides. (Whether the container
+    the command names has started is execute_command's check, a 409.)"""
+    return bool(task and task["group"] == f"service:service-{name}"
+                and task["lastStatus"] == task["desiredStatus"] == "RUNNING")
 
-    With a task ID, exactly that task, if it is a running task of this
-    service. Without one, the service's first running task."""
+
+def _pick_task(name, task_id):
+    """(task, None) for the task to run on, or (None, an error response).
+
+    With a task ID, exactly that task, if a command can run on it. Without
+    one, the first of the service's tasks a command can run on: the same
+    test, so a session opened on a task can go on using it."""
     if task_id is None:
         try:
             task_arns = ecs.list_tasks(cluster=CLUSTER, serviceName=f"service-{name}",
@@ -704,13 +714,16 @@ def _pick_task(name, task_id):
             return None, _resp(404, {"error": f"service '{name}' not found"})
         if not task_arns:
             return None, _resp(404, {"error": f"no running tasks for service '{name}'"})
-        return _describe_task(task_arns[0]), None
+        task = next((t for t in map(_describe_task, task_arns) if _runnable(t, name)), None)
+        if task is None:
+            return None, _resp(409, {"error": f"no task of service '{name}' is running yet; "
+                                              "try again in a few seconds"})
+        return task, None
 
     if not isinstance(task_id, str):
         raise BadRequest("task must be a task ID")
     task = _describe_task(task_id) if TASK_ID_RE.match(task_id) else None
-    if not (task and task["group"] == f"service:service-{name}"
-            and task["lastStatus"] == task["desiredStatus"] == "RUNNING"):
+    if not _runnable(task, name):
         return None, _resp(404, {"error": f"task '{task_id}' is not a running task of service '{name}'"})
     return task, None
 
