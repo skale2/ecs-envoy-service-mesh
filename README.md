@@ -190,9 +190,12 @@ source scripts/mesh.sh
 mesh create checkout               # the sample app; returns once it is routable
 mesh exec checkout curl -s http://predict.demo.mesh:8080/forward/features
 mesh scale checkout 20             # returns once all 20 tasks are running
+mesh stats checkout                # requests per task, summed over every Envoy that calls it
 mesh list
 mesh delete checkout
 ```
+
+Commands print tables and one-line summaries; `MESH_JSON=1` prints the API's own JSON instead. `mesh create` and `mesh load create` wait for the service, or the first results, unless given `--no-wait`. `--count N` is `--tasks N` for up to 10 replicas.
 
 `mesh create <name> <image-uri>` runs your own image instead of the sample app. Use an immutable tag or a digest: hosts reuse a cached image of the same tag rather than pulling it again. Run `mesh help` for the full list.
 
