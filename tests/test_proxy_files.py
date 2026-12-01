@@ -1,12 +1,20 @@
 """Per-service files: each proxy gets four files of its own,
-mesh/services/<proxy>/{eds,cds,lds,rds}.yaml, with only the services it calls."""
+mesh/services/<proxy>/{cds,eds,lds,rds}.yaml, with only the services it
+calls, and polls those. Until it has any, it reads mesh/{cds,eds,lds,rds}.yaml."""
+import os
+import sys
+import types
+
 import pytest
 import yaml
+from botocore.exceptions import ClientError
 
 from test_per_service_xds import MESH, TASKS, XDS, FakeS3, service, task  # sets up the path and environment
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "envoy-sidecar"))
 import aws_io  # noqa: E402
 import envoy_config  # noqa: E402
+import refresh  # noqa: E402
 import transformer  # noqa: E402
 
 OWN = "mesh/services"
@@ -17,12 +25,13 @@ FOUR = ("eds.yaml", "cds.yaml", "lds.yaml", "rds.yaml")
 def s3(monkeypatch):
     fake = FakeS3()
     monkeypatch.setattr(aws_io, "s3", fake)
+    monkeypatch.setattr(refresh, "s3", fake)
     return fake
 
 
 @pytest.fixture(autouse=True)
 def slept(monkeypatch):
-    """Sleeps recorded rather than slept, and the transformer writing per-service files."""
+    """Sleeps recorded rather than slept, and both sides on per-service files."""
     sleeps = []
     monkeypatch.setattr(transformer.time, "sleep", sleeps.append)
     monkeypatch.setattr(transformer, "_last_publish", [float("-inf")])
@@ -30,6 +39,7 @@ def slept(monkeypatch):
     monkeypatch.setattr(transformer, "_built", {})
     monkeypatch.setattr(transformer, "PER_SERVICE", True)
     monkeypatch.setattr(transformer.status_snapshot, "write", lambda *args: None)
+    monkeypatch.setattr(refresh, "PER_SERVICE", True)
     return sleeps
 
 
@@ -201,3 +211,169 @@ def test_no_file_is_written_twice_in_a_second(s3, monkeypatch, slept):
     clock[0] += 5
     run(monkeypatch, s3, tasks={**TASKS, "b": []})
     assert len(slept) == 2
+
+
+# --------------------------------------------------------------------------- the sidecar
+
+@pytest.fixture
+def proxy(s3, monkeypatch, tmp_path):
+    os.makedirs(tmp_path / "eds")
+    monkeypatch.setattr(refresh, "CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(refresh, "EDS_DIR", str(tmp_path / "eds"))
+    monkeypatch.setattr(refresh, "OWN_FILES", f"{OWN}/a")
+
+    def poll():
+        s3.calls.clear()
+        return refresh.refresh()
+    return types.SimpleNamespace(dir=tmp_path, poll=poll, file=lambda name: (tmp_path / name).read_bytes())
+
+
+def split(body):
+    """The per-service endpoint files Envoy reads, from an eds.yaml."""
+    return {x["cluster_name"] + ".yaml": aws_io.dump({"resources": [x]}) for x in yaml.safe_load(body)["resources"]}
+
+
+def endpoint_files(proxy):
+    return {n: proxy.file(f"eds/{n}") for n in os.listdir(proxy.dir / "eds")}
+
+
+GETS = [f"{OWN}/a/{n}" for n in ("cds.yaml", "eds.yaml", "lds.yaml", "rds.yaml")]
+
+
+def test_a_proxy_installs_its_own_files_as_they_are_in_s3(s3, monkeypatch, proxy):
+    run(monkeypatch, s3, {**MESH, "a": service(["b"])})
+    assert proxy.poll() == ["eds.yaml", "cds.yaml", "lds.yaml", "rds.yaml"] and s3.ops("get") == GETS
+    for name in FOUR:
+        assert proxy.file(name) == s3.objects[f"{OWN}/a/{name}"], name
+    assert endpoint_files(proxy) == split(s3.objects[f"{OWN}/a/eds.yaml"])
+    assert clusters(proxy.file("cds.yaml")) == ["a", "b", "passthrough"]
+
+
+def test_a_quiet_poll_is_four_304s_and_a_change_moves_one_file(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    proxy.poll()
+    assert proxy.poll() == [] and s3.ops("get") == GETS
+    run(monkeypatch, s3, tasks={**TASKS, "b": TASKS["b"] + [task("10.0.0.9")]})
+    assert proxy.poll() == ["eds.yaml"]
+    assert endpoint_files(proxy) == split(s3.objects[f"{OWN}/a/eds.yaml"])
+
+
+def test_with_no_files_of_its_own_a_proxy_reads_the_mesh_s_four_files_then_moves_to_its_own(s3, monkeypatch, proxy):
+    monkeypatch.setattr(transformer, "PER_SERVICE", False)  # a transformer from before per-service files
+    run(monkeypatch, s3, {**MESH, "a": service(["b"])})
+    proxy.poll()
+    assert s3.ops("get") == [f"{OWN}/a/cds.yaml"] + [f"mesh/{n}" for n in ("cds.yaml", "eds.yaml", "lds.yaml", "rds.yaml")]
+    for name in FOUR:
+        assert proxy.file(name) == s3.objects[f"mesh/{name}"], name
+    assert endpoint_files(proxy) == split(s3.objects["mesh/eds.yaml"])
+    monkeypatch.setattr(transformer, "PER_SERVICE", True)
+    run(monkeypatch, s3, {**MESH, "a": service(["b"])})
+    proxy.poll()
+    assert clusters(proxy.file("cds.yaml")) == ["a", "b", "passthrough"]
+    assert proxy.poll() == [] and s3.ops("get") == GETS
+
+
+def test_moving_from_the_mesh_s_files_to_the_same_files_of_its_own_reloads_nothing(s3, monkeypatch, proxy):
+    monkeypatch.setattr(transformer, "PER_SERVICE", False)
+    run(monkeypatch, s3)
+    proxy.poll()
+    monkeypatch.setattr(transformer, "PER_SERVICE", True)
+    run(monkeypatch, s3)
+    assert proxy.poll() == [] and s3.ops("get") == GETS  # four 304s: the files are the same bytes
+
+
+def test_when_its_files_go_a_proxy_falls_back_to_the_mesh_s_in_full(s3, monkeypatch, proxy):
+    run(monkeypatch, s3, {**MESH, "a": service(["b"])})
+    proxy.poll()
+    monkeypatch.setattr(transformer, "PER_SERVICE", False)
+    run(monkeypatch, s3, {**MESH, "a": service(["b"])})  # turned off: the transformer removes them
+    proxy.poll()
+    for name in FOUR:
+        assert proxy.file(name) == s3.objects[f"mesh/{name}"], name
+
+
+def test_per_service_xds_0_reads_the_mesh_s_files_even_with_its_own_there(s3, monkeypatch, proxy):
+    run(monkeypatch, s3, {**MESH, "a": service(["b"])})
+    monkeypatch.setattr(refresh, "PER_SERVICE", False)
+    proxy.poll()
+    assert s3.ops("get") == [f"mesh/{n}" for n in ("cds.yaml", "eds.yaml", "lds.yaml", "rds.yaml")]
+    assert proxy.file("cds.yaml") == s3.objects["mesh/cds.yaml"]
+
+
+def test_with_no_files_anywhere_the_first_fetch_fails(s3, proxy):
+    with pytest.raises(FileNotFoundError):
+        proxy.poll()
+
+
+def test_a_route_to_a_cluster_cds_yaml_doesn_t_have_yet_waits_for_the_next_pass(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    proxy.poll()
+    before = proxy.file("rds.yaml")
+    run(monkeypatch, s3, {**MESH, "d": service()}, {**TASKS, "d": [task("10.0.0.4")]})
+    new_cds = s3.objects[f"{OWN}/a/cds.yaml"]
+    s3.objects[f"{OWN}/a/cds.yaml"] = proxy.file("cds.yaml")  # read before the pass wrote cds.yaml, rds after
+    with pytest.raises(refresh.Stale):
+        proxy.poll()
+    assert proxy.file("rds.yaml") == before
+    s3.objects[f"{OWN}/a/cds.yaml"] = new_cds
+    proxy.poll()
+    assert hosts(proxy.file("rds.yaml"))[-2:] == ["d", "passthrough"] and "d" in clusters(proxy.file("cds.yaml"))
+
+
+def test_a_cluster_whose_endpoints_aren_t_here_waits_for_the_next_pass(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    proxy.poll()
+    run(monkeypatch, s3, {**MESH, "d": service()}, {**TASKS, "d": [task("10.0.0.4")]})
+    s3.objects[f"{OWN}/a/eds.yaml"] = proxy.file("eds.yaml")  # still the one from before d
+    with pytest.raises(refresh.Stale):
+        proxy.poll()
+    assert "d" not in clusters(proxy.file("cds.yaml"))
+
+
+def recorded(monkeypatch):
+    installed = []
+    real = refresh.install
+    monkeypatch.setattr(refresh, "install", lambda path, body: installed.append((os.path.basename(path), body))
+                        or real(path, body))
+    return installed
+
+
+def test_endpoints_go_in_first_and_routes_after_the_clusters_they_name(s3, monkeypatch, proxy):
+    installed = recorded(monkeypatch)
+    run(monkeypatch, s3)
+    proxy.poll()
+    order = [name for name, _ in installed]
+    assert order.index("eds.yaml") < order.index("cds.yaml") < order.index("rds.yaml")
+    assert all(order.index(f"{n}.yaml") < order.index("cds.yaml") for n in ("a", "b", "c"))
+
+
+def test_narrowing_removes_routes_before_their_clusters(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    proxy.poll()
+    installed = recorded(monkeypatch)
+    run(monkeypatch, s3, {**MESH, "a": service(["b"])})
+    proxy.poll()
+    order = [name for name, _ in installed]
+    assert order.index("rds.yaml") < order.index("cds.yaml")
+    assert clusters(proxy.file("cds.yaml")) == ["a", "b", "passthrough"]
+
+
+def test_when_one_change_adds_and_removes_clusters_the_routes_never_name_a_missing_one(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    proxy.poll()
+    installed = recorded(monkeypatch)
+    run(monkeypatch, s3, {"a": service(), "b": service(), "d": service()}, {**TASKS, "d": [task("10.0.0.4")]})
+    proxy.poll()
+    files = [(n, yaml.safe_load(b)) for n, b in installed if n in ("cds.yaml", "rds.yaml")]
+    assert [n for n, _ in files] == ["cds.yaml", "rds.yaml", "cds.yaml"]
+    assert set(clusters(aws_io.dump(files[0][1]))) == {"a", "b", "c", "d", "passthrough"}  # old and new, meanwhile
+    assert proxy.file("cds.yaml") == s3.objects[f"{OWN}/a/cds.yaml"]
+
+
+def test_a_refused_file_is_retried_not_taken_for_a_missing_one(s3, monkeypatch, proxy):
+    run(monkeypatch, s3)
+    proxy.poll()
+    s3.refuse.add(f"{OWN}/a/cds.yaml")
+    with pytest.raises(ClientError):
+        proxy.poll()
+    assert s3.ops("get") == [f"{OWN}/a/cds.yaml"]  # no fall back to the mesh's files
