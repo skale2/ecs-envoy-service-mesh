@@ -17,6 +17,21 @@ import { MeshEdgeProxy } from './edge-proxy';
 import { MeshRef, MESH_REF_FIELDS, meshRefParameterName } from './ref';
 import { DEFAULT_APP_PORT, CLOUDWATCH_AGENT_IMAGE } from './constants';
 
+/** The latency pool's hosts. */
+export interface PerfCapacityOptions {
+  /** A non-burstable instance type, so no CPU steal shows up in p99. */
+  readonly instanceType: ec2.InstanceType;
+  /** The most hosts the pool grows to. It starts with none. */
+  readonly maxCapacity: number;
+}
+
+/** Where the hosts' SSM agent writes a command's whole output. */
+export interface CommandOutputLocation {
+  readonly bucket: s3.IBucket;
+  /** The key prefix the output goes under. */
+  readonly prefix: string;
+}
+
 export interface MeshProps {
   /** VPC to deploy the mesh into. Must have private subnets with egress. */
   readonly vpc: ec2.IVpc;
@@ -50,7 +65,7 @@ export interface MeshProps {
    * selects it by setting its MeshcapacityProvider parameter to the SSM name
    * the mesh publishes for it, `/{prefix}-mesh/perfCapacityProvider`.
    */
-  readonly perfCapacity?: { instanceType: ec2.InstanceType; maxCapacity: number };
+  readonly perfCapacity?: PerfCapacityOptions;
   /**
    * Application images to pull onto each instance at boot.
    *
@@ -86,7 +101,7 @@ export class Mesh extends Construct {
   public readonly cluster: ecs.Cluster;
   /** The service registry. Both entrypoints write here; the transformer reads it. */
   public readonly registryTable: dynamodb.Table;
-  /** What a MeshService needs from this mesh. Also what gets exported. */
+  /** What a MeshService needs from this mesh. Also what gets published in SSM. */
   public readonly ref: MeshRef;
   /** The fleet's capacity provider, which places tasks and grows the fleet when they don't fit. */
   public readonly capacityProvider: ecs.AsgCapacityProvider;
@@ -95,7 +110,7 @@ export class Mesh extends Construct {
   /** The registry writer, which a service declared in this stack must wait for. */
   public readonly registryWriter: Construct;
   /** Where the hosts' SSM agent writes a command's whole output, under `prefix`. */
-  public readonly commandOutput: { bucket: s3.IBucket; prefix: string };
+  public readonly commandOutput: CommandOutputLocation;
 
   constructor(scope: Construct, id: string, props: MeshProps) {
     super(scope, id);
@@ -205,27 +220,9 @@ export class Mesh extends Construct {
     });
     this.registryTable = controlPlane.registryTable;
     this.registryWriter = controlPlane.registryWriter;
+    this.xdsBucket = controlPlane.xdsBucket;
 
-    // SSM returns only the first 24,000 characters of a command's output, so
-    // the agent also writes all of it here. Private, and kept for a day.
-    const commandOutputBucket = new s3.Bucket(this, 'CommandOutputBucket', {
-      encryption: s3.BucketEncryption.S3_MANAGED,
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
-      enforceSSL: true,
-      serverAccessLogsBucket: controlPlane.accessLogBucket,
-      serverAccessLogsPrefix: 'command-output-access/',
-      lifecycleRules: [{ expiration: cdk.Duration.days(1), abortIncompleteMultipartUploadAfter: cdk.Duration.days(1) }],
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-      autoDeleteObjects: true,
-    });
-    this.commandOutput = { bucket: commandOutputBucket, prefix: 'commands' };
-    // The agent uploads with the bucket-owner-full-control ACL, which needs
-    // PutObjectAcl as well; with ACLs disabled, S3 accepts no other ACL.
-    instanceRole.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['s3:PutObject', 's3:PutObjectAcl'],
-      resources: [commandOutputBucket.arnForObjects(`${this.commandOutput.prefix}/*`)],
-    }));
+    this.commandOutput = addCommandOutputBucket(this, controlPlane.accessLogBucket, instanceRole);
 
     const envoySidecarImage = new ecr_assets.DockerImageAsset(this, 'EnvoySidecarImage', {
       directory: props.envoySidecarDir,
@@ -242,12 +239,9 @@ export class Mesh extends Construct {
       data?.addCommands(...prePull);
     }
 
-
     // -------------------------------------------------------
     // Edge Proxy (NLB + standalone Envoy)
     // -------------------------------------------------------
-    this.xdsBucket = controlPlane.xdsBucket;
-
     const edgeLogGroup = new logs.LogGroup(this, 'EdgeProxyLogs', {
       logGroupName: `/ecs/${meshDomain}/edge-proxy`,
       retention: logs.RetentionDays.ONE_WEEK,
@@ -325,28 +319,10 @@ export class Mesh extends Construct {
       registryTable: controlPlane.registryTable.tableName,
       registryWriterArn: controlPlane.registryWriterArn,
     };
-
-    for (const field of MESH_REF_FIELDS) {
-      new ssm.StringParameter(this, `Param${field}`, {
-        parameterName: meshRefParameterName(props.prefix, field),
-        stringValue: this.ref[field],
-      });
-    }
-    // Published next to the MeshRef fields but not one of them: a service
-    // does not need it, and every MeshRef field is a parameter of the
-    // per-service templates. Callers in other VPCs read it instead.
-    new ssm.StringParameter(this, 'ParamendpointServiceName', {
-      parameterName: meshRefParameterName(props.prefix, 'endpointServiceName'),
-      stringValue: edgeProxy.endpointService.vpcEndpointServiceName,
+    publishInSsm(this, props.prefix, this.ref, {
+      endpointServiceName: edgeProxy.endpointService.vpcEndpointServiceName,
+      perfCapacityProvider: this.perfCapacityProvider?.capacityProviderName,
     });
-    // Also not a MeshRef field: a service stack points its
-    // MeshcapacityProvider parameter at this name to run on the latency pool.
-    if (this.perfCapacityProvider) {
-      new ssm.StringParameter(this, 'ParamperfCapacityProvider', {
-        parameterName: meshRefParameterName(props.prefix, 'perfCapacityProvider'),
-        stringValue: this.perfCapacityProvider.capacityProviderName,
-      });
-    }
   }
 }
 
@@ -457,4 +433,66 @@ function addHostGroup(scope: Construct, idPrefix: string, props: HostGroupProps)
     newInstancesProtectedFromScaleIn: true,
     vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
   });
+}
+
+/**
+ * The bucket the hosts' SSM agent also writes a command's whole output to:
+ * SSM itself returns only its first 24,000 characters. Private, and kept for
+ * a day.
+ */
+function addCommandOutputBucket(scope: Construct, accessLogBucket: s3.IBucket, hostRole: iam.IRole): CommandOutputLocation {
+  const bucket = new s3.Bucket(scope, 'CommandOutputBucket', {
+    encryption: s3.BucketEncryption.S3_MANAGED,
+    blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+    objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+    enforceSSL: true,
+    serverAccessLogsBucket: accessLogBucket,
+    serverAccessLogsPrefix: 'command-output-access/',
+    lifecycleRules: [{ expiration: cdk.Duration.days(1), abortIncompleteMultipartUploadAfter: cdk.Duration.days(1) }],
+    removalPolicy: cdk.RemovalPolicy.DESTROY,
+    autoDeleteObjects: true,
+  });
+  const prefix = 'commands';
+  // The agent uploads with the bucket-owner-full-control ACL, which needs
+  // PutObjectAcl as well; with ACLs disabled, S3 accepts no other ACL.
+  hostRole.addToPrincipalPolicy(new iam.PolicyStatement({
+    actions: ['s3:PutObject', 's3:PutObjectAcl'],
+    resources: [bucket.arnForObjects(`${prefix}/*`)],
+  }));
+  return { bucket, prefix };
+}
+
+/** Names the mesh publishes in SSM next to its MeshRef, but not in it. */
+interface ExtraSsmNames {
+  /**
+   * The edge's PrivateLink endpoint service, which callers in other VPCs
+   * read. A service does not need it, and every MeshRef field is a parameter
+   * of the per-service templates.
+   */
+  readonly endpointServiceName: string;
+  /**
+   * The latency pool's capacity provider, if there is one: a service stack
+   * points its MeshcapacityProvider parameter at this name to run there.
+   */
+  readonly perfCapacityProvider?: string;
+}
+
+/** Publishes each MeshRef field, and the extra names, as `/{prefix}-mesh/{name}`. */
+function publishInSsm(scope: Construct, prefix: string, ref: MeshRef, extra: ExtraSsmNames): void {
+  for (const field of MESH_REF_FIELDS) {
+    new ssm.StringParameter(scope, `Param${field}`, {
+      parameterName: meshRefParameterName(prefix, field),
+      stringValue: ref[field],
+    });
+  }
+  new ssm.StringParameter(scope, 'ParamendpointServiceName', {
+    parameterName: meshRefParameterName(prefix, 'endpointServiceName'),
+    stringValue: extra.endpointServiceName,
+  });
+  if (extra.perfCapacityProvider) {
+    new ssm.StringParameter(scope, 'ParamperfCapacityProvider', {
+      parameterName: meshRefParameterName(prefix, 'perfCapacityProvider'),
+      stringValue: extra.perfCapacityProvider,
+    });
+  }
 }

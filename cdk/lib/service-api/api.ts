@@ -10,7 +10,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import * as path from 'path';
 import { Construct } from 'constructs';
-import { MeshRef } from '../mesh';
+import { CommandOutputLocation, MeshRef } from '../mesh';
 
 export interface MeshServiceApiProps {
   /** The mesh's VPC, which GET /graph runs inside. */
@@ -29,7 +29,7 @@ export interface MeshServiceApiProps {
   /** The default service image ("demo") and the load generator image. */
   readonly images: { demo: string; load: string };
   /** Where the hosts write a command's whole output, which /execute reads. */
-  readonly commandOutput: { bucket: s3.IBucket; prefix: string };
+  readonly commandOutput: CommandOutputLocation;
   /** The Auto Scaling groups of the mesh's hosts: the only instances /execute may run a command on. */
   readonly hostAsgNames: string[];
 }

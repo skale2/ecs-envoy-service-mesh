@@ -6,7 +6,7 @@
  * which is what lets the same `MeshService` emit either a construct in this
  * app or a standalone CloudFormation template.
  */
-export { Mesh, MeshProps } from './mesh';
+export { Mesh, MeshProps, PerfCapacityOptions, CommandOutputLocation } from './mesh';
 export { MeshService, MeshServiceProps } from './service';
 export { MeshRegistryEntry, MeshRegistryEntryProps } from './registry-entry';
 export { MeshRef, MESH_REF_FIELDS, meshRefParameterName, meshRefFromSsm } from './ref';
