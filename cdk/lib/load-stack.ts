@@ -4,6 +4,9 @@ import { Construct } from 'constructs';
 import { MeshService, meshRefFromSsm, DEFAULT_APP_PORT } from './mesh';
 import { containerCpuParameter } from './container-cpu';
 
+/** The ViaEdge parameter's name, and its condition's. */
+const VIA_EDGE = 'ViaEdge';
+
 /**
  * The CloudFormation template behind `POST /load/{target}`.
  *
@@ -20,9 +23,9 @@ export class LoadStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, { ...props, synthesizer: new cdk.BootstraplessSynthesizer() });
 
-    const param = (name: string, props: cdk.CfnParameterProps) =>
-      new cdk.CfnParameter(this, name, props).valueAsString;
-    const number = (name: string, max: number, fallback = 0) =>
+    const param = (name: string, paramProps: cdk.CfnParameterProps) =>
+      new cdk.CfnParameter(this, name, paramProps).valueAsString;
+    const numberParam = (name: string, max: number, fallback = 0) =>
       param(name, { type: 'Number', default: fallback, minValue: 0, maxValue: max });
 
     const target = param('Target', { type: 'String', allowedPattern: '[a-z][a-z0-9-]{1,30}' });
@@ -46,11 +49,11 @@ export class LoadStack extends cdk.Stack {
       containerCpu: containerCpuParameter(this, true),
       appEnvironment: {
         LOAD_TARGET: target,
-        TARGET_PORT: number('TargetPort', 65535, DEFAULT_APP_PORT),
+        TARGET_PORT: numberParam('TargetPort', 65535, DEFAULT_APP_PORT),
         TPS: param('TaskTps', { type: 'Number', minValue: 0.1, maxValue: 20000 }),
-        DELAY_MS: number('DelayMs', 10000),
-        RESPONSE_BYTES: number('ResponseBytes', 262144),
-        REQUEST_BYTES: number('RequestBytes', 262144),
+        DELAY_MS: numberParam('DelayMs', 10000),
+        RESPONSE_BYTES: numberParam('ResponseBytes', 262144),
+        REQUEST_BYTES: numberParam('RequestBytes', 262144),
         // Restricted to URL-path characters: it is interpolated into a URL
         // inside the load generator's shell script.
         LOAD_PATH: param('Path', { type: 'String', default: '/', allowedPattern: '/[A-Za-z0-9/._-]*' }),
@@ -62,7 +65,7 @@ export class LoadStack extends cdk.Stack {
     // record to the edge proxy's NLB, and every request enters the mesh there,
     // with the Host header the edge routes on. TARGET_PORT is the edge's
     // listener. With ViaEdge false the task definition is exactly the one above.
-    new cdk.CfnParameter(this, 'ViaEdge', {
+    new cdk.CfnParameter(this, VIA_EDGE, {
       type: 'String',
       default: 'false',
       allowedValues: ['false', 'true'],
@@ -70,33 +73,51 @@ export class LoadStack extends cdk.Stack {
         + 'and every request enters the mesh through the edge proxy',
     });
     const viaEdge = new cdk.CfnCondition(this, 'ViaEdgeCondition', {
-      expression: cdk.Fn.conditionEquals(cdk.Fn.ref('ViaEdge'), 'true'),
+      expression: cdk.Fn.conditionEquals(cdk.Fn.ref(VIA_EDGE), 'true'),
     });
-    viaEdge.overrideLogicalId('ViaEdge');
-    const unlessViaEdge = (value: unknown) => cdk.Fn.conditionIf('ViaEdge', cdk.Aws.NO_VALUE, value);
+    // The parameter already has the construct id ViaEdge; the condition takes
+    // the same name in the template.
+    viaEdge.overrideLogicalId(VIA_EDGE);
     const taskDef = service.node.findAll().find((c): c is ecs.CfnTaskDefinition => c instanceof ecs.CfnTaskDefinition)!;
-    const containers = taskDef.containerDefinitions;
-    // The containers resolve to the L1's camelCase properties, which it maps to
-    // CloudFormation's names after this runs; a value inside Fn::If is not
-    // mapped, so the envoy container and the app's DependsOn go in already in
-    // CloudFormation's form.
-    const toCfn = (c: unknown) => (taskDef as any).renderProperties({ containerDefinitions: [c] }).ContainerDefinitions[0];
-    taskDef.containerDefinitions = cdk.Lazy.uncachedAny({
-      produce: (context: cdk.IResolveContext) =>
-        (context.resolve(containers) as any[]).map(c => {
-          if (c.name === 'envoy') {
-            return unlessViaEdge(toCfn(c));
-          }
-          if (c.name === 'app') {
-            return {
-              ...c,
-              dependsOn: unlessViaEdge(toCfn(c).DependsOn),
-              environment: c.environment.map((e: any) => e.name === 'TARGET_PORT'
-                ? { ...e, value: cdk.Fn.conditionIf('ViaEdge', '8080', e.value) } : e),
-            };
-          }
-          return c;
-        }),
-    }) as unknown as ecs.CfnTaskDefinition.ContainerDefinitionProperty[];
+    dropEnvoyWhenViaEdge(taskDef);
   }
+}
+
+type ContainerDefinition = ecs.CfnTaskDefinition.ContainerDefinitionProperty;
+type KeyValuePair = ecs.CfnTaskDefinition.KeyValuePairProperty;
+
+/**
+ * Wraps the task definition's envoy container, and the app's dependency on
+ * it, in Fn::If on ViaEdge, and points the app's TARGET_PORT at the edge's
+ * listener (the default app port, which the edge listens on by default).
+ *
+ * The containers resolve to the L1's camelCase properties, which it maps to
+ * CloudFormation's names after this runs; a value inside Fn::If is not
+ * mapped, so the envoy container and the app's DependsOn go in already in
+ * CloudFormation's form.
+ */
+function dropEnvoyWhenViaEdge(taskDef: ecs.CfnTaskDefinition): void {
+  const unlessViaEdge = (value: unknown) => cdk.Fn.conditionIf(VIA_EDGE, cdk.Aws.NO_VALUE, value);
+  // renderProperties, the L1's own mapping to CloudFormation's names, is
+  // protected; the bracket access is TypeScript's way to reach it.
+  const toCfn = (container: ContainerDefinition) =>
+    taskDef['renderProperties']({ containerDefinitions: [container] }).ContainerDefinitions[0];
+  const containers = taskDef.containerDefinitions;
+  taskDef.containerDefinitions = cdk.Lazy.uncachedAny({
+    produce: (context: cdk.IResolveContext) =>
+      (context.resolve(containers) as ContainerDefinition[]).map(c => {
+        if (c.name === 'envoy') {
+          return unlessViaEdge(toCfn(c));
+        }
+        if (c.name === 'app') {
+          return {
+            ...c,
+            dependsOn: unlessViaEdge(toCfn(c).DependsOn),
+            environment: (c.environment as KeyValuePair[]).map(e => e.name === 'TARGET_PORT'
+              ? { ...e, value: cdk.Fn.conditionIf(VIA_EDGE, String(DEFAULT_APP_PORT), e.value) } : e),
+          };
+        }
+        return c;
+      }),
+  }) as unknown as ContainerDefinition[];
 }

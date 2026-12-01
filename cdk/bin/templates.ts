@@ -13,6 +13,12 @@ import * as path from 'path';
 import { ServiceStack } from '../lib/service-stack';
 import { LoadStack } from '../lib/load-stack';
 
+/** The parts of a synthesized template this trims. */
+interface Template {
+  Resources?: Record<string, unknown>;
+  Conditions?: Record<string, unknown>;
+}
+
 const app = new cdk.App();
 const templates = {
   'service-template.json': new ServiceStack(app, 'MeshServiceTemplate'),
@@ -23,7 +29,7 @@ const templates = {
 const assembly = app.synth();
 
 for (const [file, stack] of Object.entries(templates)) {
-  const template = assembly.getStackByName(stack.stackName).template as Record<string, any>;
+  const template = assembly.getStackByName(stack.stackName).template as Template;
   delete template.Resources?.CDKMetadata;
   delete template.Conditions?.CDKMetadataAvailable;
   if (Object.keys(template.Conditions ?? {}).length === 0) delete template.Conditions;
