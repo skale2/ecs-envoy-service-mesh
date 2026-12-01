@@ -339,8 +339,9 @@ Splitting the same load across more generators doesn't change the tail, so the g
 
 ## Development
 
-The Python's tests and lint need no AWS account, and CI runs both on every
-push and pull request (`.github/workflows/python.yml`, settings in `pyproject.toml`):
+CI checks the Python, the CDK app and the scripts on every push and pull request.
+
+The Python's tests and lint need no AWS account (`.github/workflows/python.yml`, settings in `pyproject.toml`):
 
 ```bash
 python3 -m pip install ruff pytest boto3 pyyaml "moto>=4.2,<5"
@@ -348,9 +349,7 @@ python3 -m pytest
 ruff check .
 ```
 
-## Development
-
-Every push and pull request type-checks, lints and synthesizes the CDK app (`.github/workflows/cdk.yml`). The same checks, from `cdk/`:
+The CDK app is type-checked, linted and synthesized (`.github/workflows/cdk.yml`). The same checks, from `cdk/`:
 
 ```bash
 npm run typecheck        # tsc
