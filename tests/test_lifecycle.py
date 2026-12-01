@@ -743,7 +743,7 @@ def test_every_throttling_code_is_tried_again(clock, code):
             refusals[0] -= 1
             raise ClientError({"Error": {"Code": code, "Message": "Rate exceeded"}}, "CreateStack")
         return "created"
-    assert handler._cfn_write(refused_once) == "created"
+    assert handler._cfn_call(refused_once) == "created"
 
 
 def load_api(method, target="mx-a"):
@@ -762,7 +762,7 @@ def test_a_throttled_stack_read_is_tried_again_and_goes_through(mesh, monkeypatc
             raise throttled()
         return real(**kw)
     monkeypatch.setattr(mesh.cfn, "describe_stacks", read_after_two_refusals)
-    assert api("PATCH", "one", {"tasks": 2})[0] == 202 and clock[0] - 1000 < handler.CFN_READ_DEADLINE_SECONDS
+    assert api("PATCH", "one", {"tasks": 2})[0] == 202 and clock[0] - 1000 < handler.CFN_DEADLINE_SECONDS
 
 
 def test_a_stack_read_still_throttled_is_a_429_never_a_404_or_a_409(mesh, monkeypatch, clock):
@@ -781,7 +781,7 @@ def test_a_stack_read_still_throttled_is_a_429_never_a_404_or_a_409(mesh, monkey
         start = clock[0]
         code, out = request()
         assert code == 429 and "try again" in out["error"]
-        assert clock[0] - start <= handler.CFN_READ_DEADLINE_SECONDS
+        assert clock[0] - start <= handler.CFN_DEADLINE_SECONDS
     assert len(mesh.cfn.calls) == calls and row(mesh)["status"] == "READY"  # nothing was changed or removed
 
 
@@ -801,13 +801,59 @@ def test_a_throttled_read_doesn_t_take_a_starting_service_for_one_with_no_stack(
     assert api("DELETE", "one")[0] == 429 and row(mesh) is not None
 
 
-# In a burst of 195 creates, a POST /services that spends all of a 20 s retry
-# budget answers in up to 25.9 s: the rest of the request takes up to 5.9 s.
-REST_OF_A_CREATE_SECONDS = 25.9 - 20
+# API Gateway answers 504 at 29 s; the Handler's timeout is 30 s (cdk/lib/service-api/api.ts).
+API_GATEWAY_SECONDS, LAMBDA_TIMEOUT_SECONDS = 29, 30
 
 
-def test_a_create_that_spends_its_whole_retry_budget_still_answers_well_inside_api_gateway_s_29_s():
-    assert handler.CFN_DEADLINE_SECONDS + REST_OF_A_CREATE_SECONDS <= 29 - 5
+def test_a_request_that_spends_its_whole_cloudformation_budget_still_answers_well_inside_29_s():
+    """No attempt starts after the deadline, the last one takes at most its
+    connect and read timeouts, then the rest of the request."""
+    worst = handler.CFN_DEADLINE_SECONDS + handler.CFN_ATTEMPT_SECONDS + handler.AFTER_CFN_SECONDS
+    assert worst <= API_GATEWAY_SECONDS - 5 and worst <= LAMBDA_TIMEOUT_SECONDS - 6
+
+
+def test_botocore_tries_each_cloudformation_call_once_so_the_deadline_is_ours():
+    config = handler.cfn.meta.config
+    assert config.retries == {"mode": "standard", "total_max_attempts": 1}
+    assert (config.connect_timeout, config.read_timeout) == (handler.CFN_CONNECT_SECONDS, handler.CFN_READ_SECONDS)
+
+
+@pytest.mark.parametrize("method, body, call", [("DELETE", None, "delete_stack"), ("PATCH", {"tasks": 2}, "update_stack"),
+                                                ("POST", {}, "create_stack")])
+def test_a_throttled_call_starts_no_attempt_past_the_request_s_deadline(mesh, monkeypatch, clock, method, body, call):
+    if method != "POST":
+        ready_service(mesh)
+    attempts, start = [], clock[0]
+
+    def always_throttled(**kw):
+        attempts.append(clock[0])
+        raise throttled()
+    monkeypatch.setattr(mesh.cfn, call, always_throttled)
+    code, out = api(method, "one", body)
+    assert code == 429 and len(attempts) >= 3
+    assert max(attempts) - start <= handler.CFN_DEADLINE_SECONDS and clock[0] - start <= handler.CFN_DEADLINE_SECONDS
+
+
+def test_a_read_and_then_a_write_share_one_deadline(mesh, monkeypatch, clock):
+    """DELETE reads the stack and then deletes it: a read that spends most of
+    the budget leaves the write only the rest of it, not a budget of its own."""
+    ready_service(mesh)
+    real, refusals, attempts = mesh.cfn.describe_stacks, [3], []
+
+    def read_after_three_refusals(**kw):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise throttled()
+        return real(**kw)
+
+    def delete_throttled(**kw):
+        attempts.append(clock[0])
+        raise throttled()
+    monkeypatch.setattr(mesh.cfn, "describe_stacks", read_after_three_refusals)
+    monkeypatch.setattr(mesh.cfn, "delete_stack", delete_throttled)
+    start = clock[0]
+    assert api("DELETE", "one")[0] == 429
+    assert attempts and min(attempts) - start > 1.75 and max(attempts) - start <= handler.CFN_DEADLINE_SECONDS
 
 
 def test_a_throttled_delete_or_scale_is_tried_again_then_is_a_429_that_changes_nothing(mesh, monkeypatch, clock):
