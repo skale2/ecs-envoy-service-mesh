@@ -61,12 +61,13 @@ By default the mesh is fully connected: every proxy follows the mesh-wide manife
 
 ```bash
 # POST at create, or PATCH later; null puts the service back on every service.
-# MESH_API and AWS_REGION are what scripts/mesh.sh exports.
+# MESH_API and AWS_REGION are what scripts/mesh.sh exports once a mesh command
+# has run. MESH_API ends in a slash, which ${MESH_API%/} drops.
 awscurl --service execute-api --region "$AWS_REGION" -X PATCH \
-  -d '{"dependsOn": ["b", "c"]}' "$MESH_API/services/a"
+  -d '{"dependsOn": ["bravo", "charlie"]}' "${MESH_API%/}/services/alpha"
 ```
 
-Its proxies then follow a manifest of their own, `manifests/a.json.gz`, with the services it named, itself (its own endpoints are its zone-aware `local` cluster), and any service on a port the edge proxy doesn't serve. Changing `dependsOn` writes only the registry row, so no task restarts. It is for services with a sidecar: one behind its own load balancer has nothing to scope. A load test's generators follow a manifest of their target alone, without being asked.
+Its proxies then follow a manifest of their own, `manifests/alpha.json.gz`, with the services it named, itself (its own endpoints are its zone-aware `local` cluster), and any service on a port the edge proxy doesn't serve. Changing `dependsOn` writes only the registry row, so no task restarts. It is for services with a sidecar: one behind its own load balancer has nothing to scope. A load test's generators follow a manifest of their target alone, without being asked.
 
 A call to a service it didn't name still works, one hop longer. No route on the caller's proxy matches the Host header, so the call takes the passthrough to the address the app dialed, which is the edge proxy's NLB, and the edge proxy, which has every service, routes it. That holds on the ports the edge NLB listens on, `edgeProxyPorts` on the `Mesh` (8080 by default), so the transformer's `EDGE_PORTS` must list the same ports. Because the caller's Envoy counts such a call as passthrough traffic, `GET /graph`, the dashboards and the metrics routes show it as `edge-proxy` calling the target, not as the caller.
 
@@ -154,7 +155,7 @@ interface endpoint, plus its own private hosted zone that points the canonical
 names at that endpoint. The VPCs' CIDRs may overlap.
 
 ```bash
-# The endpoint service name, from SSM (also the EndpointServiceName stack output)
+# The endpoint service name, from SSM (also the stack output whose key starts with MeshEndpointServiceName)
 SVC=$(aws ssm get-parameter --name /demo-mesh/endpointServiceName \
   --region us-west-2 --query Parameter.Value --output text)
 
@@ -182,7 +183,7 @@ PrivateLink carries TCP only, so `ping` gets no reply through the endpoint.
 
 ## Creating Services from the Command Line
 
-`scripts/mesh.sh` wraps the API, so no hand-written `awscurl` is needed. It works in bash and zsh, and needs `awscurl` plus credentials for the mesh account. Set `MESH_PROFILE` to a named AWS profile to use it for every mesh command without changing `AWS_PROFILE`; a profile whose credentials refresh themselves (credential_process or SSO) means you set it up once.
+`scripts/mesh.sh` wraps the API, so no hand-written `awscurl` is needed. It works in bash and zsh, and needs the AWS CLI, `awscurl`, `python3` and credentials for the mesh account. Set `MESH_PROFILE` to a named AWS profile to use it for every mesh command without changing `AWS_PROFILE`; a profile whose credentials refresh themselves (credential_process or SSO) means you set it up once.
 
 ```bash
 source scripts/mesh.sh
@@ -190,16 +191,16 @@ source scripts/mesh.sh
 mesh create checkout               # the sample app; returns once it is routable
 mesh exec checkout curl -s http://predict.demo.mesh:8080/forward/features
 mesh scale checkout 20             # returns once all 20 tasks are running
-mesh stats checkout                # requests per task, summed over every Envoy that calls it
+mesh stats checkout                # requests per replica, summed over every Envoy that calls it
 mesh list
 mesh delete checkout
 ```
 
-Commands print tables and one-line summaries; `MESH_JSON=1` prints the API's own JSON instead. `mesh create` and `mesh load create` wait for the service, or the first results, unless given `--no-wait`. `--count N` is `--tasks N` for up to 10 replicas.
+Commands print tables and one-line summaries; `MESH_JSON=1` prints the API's own JSON instead. `mesh create`, `mesh scale` and `mesh load create` wait for the service, its tasks, or the first results, unless given `--no-wait`. `--count N` is `--tasks N` for up to 10 replicas.
 
 `mesh create <name> <image-uri>` runs your own image instead of the sample app. Use an immutable tag or a digest: hosts reuse a cached image of the same tag rather than pulling it again. Run `mesh help` for the full list.
 
-`mesh create <name> --nlb` builds the comparison case instead: the app alone, with no Envoy sidecar, behind an internal NLB of its own, and `<name>.demo.mesh` a CNAME to that NLB. Its own calls go out uninterrupted and through the next service's NLB, as they would without a mesh. Mesh callers, load generators included, still reach it by name: the control plane gives it an Envoy cluster that points at the NLB.
+`mesh create <name> --nlb` builds the comparison case instead: the app alone, with no Envoy sidecar, behind an internal NLB of its own, and `<name>.demo.mesh` a CNAME to that NLB. Its own calls go out uninterrupted and through the next service's NLB, as they would without a mesh. Mesh callers, load generators included, still reach it by name: the control plane gives it an Envoy cluster that points at the NLB. `mesh create <name> --alb` is the same comparison behind an internal ALB, which balances per request, as the mesh does.
 
 A service can run up to 200 tasks (`mesh create --tasks N`, or `mesh scale` later). Every task is placed through the cluster's capacity provider, so when the tasks don't fit on the fleet — a c7i.xlarge holds 7 tasks of the default size, limited by its CPU, since ENI trunking gives it an ENI for each of 20 awsvpc tasks — ECS managed scaling adds instances, up to the fleet's `maxCapacity` (230 in `cdk/lib/mesh-stack.ts`), and drains them again once they are empty. On the demo's earlier fleet of t3.xlarge (3 tasks each, limited by their ENIs), scaling one service from 40 to 130 tasks grew it from 50 to 63 instances, and had every task running 3 minutes later.
 
@@ -210,13 +211,13 @@ A load test is a mesh service, `<target>-load`, made of [Fortio](https://github.
 A test runs on as many generator tasks as its TPS needs, up to 1,000,000 TPS on 200 tasks, and the API works out how many. A generator's own Envoy sidecar is what runs out first, so each task is given at most 4,000 TPS, less for large payloads (16 KB costs ~20%, 64 KB ~40%) and for slow targets (each task stays under 1,000 connections). Every task ends its windows on the same :00 and :30, and the API sums their histograms, so the percentiles reported are of every request in the test, not an average of each task's.
 
 ```bash
-mesh create a && mesh create b && mesh create c
-mesh load create a 1000 --path /forward/b/c --delay 50    # load -> a -> b -> c, 50 ms at c
-mesh load watch a
-mesh load delete a
+mesh create alpha && mesh create bravo && mesh create charlie
+mesh load create alpha 1000 --path /forward/bravo/charlie --delay 50    # load -> alpha -> bravo -> charlie, 50 ms at charlie
+mesh load watch alpha
+mesh load delete alpha
 ```
 
-The sample app forwards along any `/forward/...` path: `a` receives `/forward/b/c`, asks `b` for `/forward/c`, and `b` asks `c` for `/`. `--delay` and `--resp` set the latency and response size of whichever service ends the path, so every hop before it adds only what forwarding costs. `--req` sends a request body of that size.
+The sample app forwards along any `/forward/...` path: `alpha` receives `/forward/bravo/charlie`, asks `bravo` for `/forward/charlie`, and `bravo` asks `charlie` for `/`. `--delay` and `--resp` set the latency and response size of whichever service ends the path, so every hop before it adds only what forwarding costs. `--req` sends a request body of that size.
 
 Measured through the mesh on t3.xlarge, 2 tasks per service, with every hop going through its caller's Envoy sidecar (median of the 30-second windows):
 
@@ -241,7 +242,7 @@ Splitting the same load across more generators doesn't change the tail, so the g
 
 `GET /graph` returns the mesh as a graph: one node per service, load generators and the edge proxy included, and an edge for every pair of services exchanging traffic. Each edge carries its request and error counts, its p50 and p99, how often its answers came from the caller's own zone, and which side timed it (`measuredBy`), because an Envoy's number and an app's number are not the same measurement. A live view of the mesh polls it every few seconds. The page that draws one is not part of this repository.
 
-`GET /graph` reads each task's Envoy stats, from the read-only view of its admin interface on port 9901 (the admin interface itself listens on loopback only), where every sidecar keeps a running count of the requests it has sent to each upstream, and returns those counts per task. A client turns two successive polls into rates. Counts are diffed per task rather than per service, since a counter restarts from zero when its task is replaced. A service behind an NLB has no Envoy to read, so its app keeps the same counts itself and serves them at `/stats`: the instrumentation every service would need if the mesh weren't counting for it.
+`GET /graph` reads each task's Envoy stats, from the read-only view of its admin interface on port 9901 (the admin interface itself listens on loopback only), where every sidecar keeps a running count of the requests it has sent to each upstream, and returns those counts per task. A client turns two successive polls into rates. Counts are diffed per task rather than per service, since a counter restarts from zero when its task is replaced. A service behind its own load balancer (`--nlb` or `--alb`) has no Envoy to read, so its app keeps the same counts itself and serves them at `/stats`: the instrumentation every service would need if the mesh weren't counting for it.
 
 ## Architecture
 
@@ -326,6 +327,15 @@ Splitting the same load across more generators doesn't change the tail, so the g
 ```
 
 ## Cleanup
+
+The services and load tests you created through the API are CloudFormation stacks of their own (`mesh-svc-<name>` and `mesh-load-<target>`), outside the CDK app, and their ECS services and load balancers keep the mesh's cluster and VPC from being deleted. Delete them first, and wait until `mesh list` and `mesh load list` no longer show them:
+
+```bash
+mesh load delete <target>    # each load test
+mesh delete <name>           # each service you created
+```
+
+Then:
 
 ```bash
 cd cdk
