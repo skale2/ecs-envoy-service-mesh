@@ -113,7 +113,7 @@ def test_each_stack_s_task_definition_has_a_family_of_its_own(template):
     assert td["Properties"]["Family"] == {"Fn::Join": ["-", [prefix, {"Ref": parameter}]]}
 
 
-@pytest.mark.parametrize("template", SERVICE_TEMPLATES)
+@pytest.mark.parametrize("template", TEMPLATES)
 def test_the_ecs_service_names_its_cloud_map_service_by_id_not_by_attribute(template):
     """CloudFormation resolves a GetAtt on the Cloud Map service by reading it
     back, and Cloud Map throttles that read to about one a second per account:
