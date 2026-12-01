@@ -153,7 +153,7 @@ curl http://features.demo.mesh:8080/forward/predict
 
 ### Option 3: From another VPC (AWS PrivateLink)
 
-The edge proxy NLB is also published as a VPC endpoint service. Only principals
+The edge NLB is also published as a VPC endpoint service. Only principals
 in the mesh stack's own account may connect to it, and their connections are
 accepted without a manual approval step. A client VPC reaches the mesh with an
 interface endpoint, plus its own private hosted zone that points the canonical
