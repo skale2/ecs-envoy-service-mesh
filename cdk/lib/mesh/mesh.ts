@@ -393,7 +393,7 @@ function prePullCommands(stack: cdk.Stack, images: string[]): string[] {
   return [
     'for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done',
     `aws ecr get-login-password --region ${stack.region} | docker login --username AWS --password-stdin ${registry} || true`,
-    ...images.map((image) => `docker pull ${image} || true`),
+    ...images.map(image => `docker pull ${image} || true`),
   ];
 }
 

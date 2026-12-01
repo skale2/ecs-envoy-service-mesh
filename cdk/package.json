@@ -5,6 +5,10 @@
   "scripts": {
     "cdk": "cdk",
     "typecheck": "tsc",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint:install": "npm install --no-save eslint@9 @eslint/js@9 typescript-eslint@8 prettier@3",
     "synth:templates": "ts-node --prefer-ts-exts bin/templates.ts"
   },
   "dependencies": {

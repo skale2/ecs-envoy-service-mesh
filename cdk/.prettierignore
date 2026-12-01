@@ -1,0 +1,6 @@
+cdk.out/
+cdk.context.json
+package-lock.json
+# tests/test_stats.py finds the dashboard's search() calls by their source
+# text, each call's schema and terms on one line, which Prettier would break.
+lib/mesh/dashboard.ts
