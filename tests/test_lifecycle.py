@@ -712,6 +712,19 @@ def test_a_create_still_throttled_at_the_deadline_is_a_429_and_leaves_no_row(mes
     assert clock[0] - 1000 <= handler.CFN_DEADLINE_SECONDS
 
 
+@pytest.mark.parametrize("code", ["Throttling", "ThrottlingException", "TooManyRequestsException",
+                                  "RequestLimitExceeded"])
+def test_every_throttling_code_is_tried_again(clock, code):
+    refusals = [1]
+
+    def refused_once():
+        if refusals[0]:
+            refusals[0] -= 1
+            raise ClientError({"Error": {"Code": code, "Message": "Rate exceeded"}}, "CreateStack")
+        return "created"
+    assert handler._cfn_write(refused_once) == "created"
+
+
 # In a burst of 195 creates, a POST /services that spends all of a 20 s retry
 # budget answers in up to 25.9 s: the rest of the request takes up to 5.9 s.
 REST_OF_A_CREATE_SECONDS = 25.9 - 20

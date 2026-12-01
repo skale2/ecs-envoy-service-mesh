@@ -449,7 +449,6 @@ SNAPSHOT_KEY = "mesh/status/services.json.gz"
 # The transformer runs at least once a minute; a snapshot older than this
 # means it has stopped, and requests ask ECS as before.
 SNAPSHOT_MAX_AGE_SECONDS = 90
-THROTTLED = ("ThrottlingException", "Throttling", "TooManyRequestsException")
 
 
 def _snapshot():
