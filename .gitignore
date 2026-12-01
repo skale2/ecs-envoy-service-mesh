@@ -4,8 +4,7 @@ cdk.out/
 cdk.context.json
 .cdk.staging/
 
-# TypeScript build output. tsc writes it to cdk/cdk.out (above); these catch
-# an in-place build.
+# TypeScript build output, should a build ever write it beside the sources.
 cdk/bin/**/*.js
 cdk/lib/**/*.js
 cdk/**/*.d.ts
