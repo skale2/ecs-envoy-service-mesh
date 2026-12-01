@@ -746,6 +746,61 @@ def test_every_throttling_code_is_tried_again(clock, code):
     assert handler._cfn_write(refused_once) == "created"
 
 
+def load_api(method, target="mx-a"):
+    resp = handler.handler({"httpMethod": method, "resource": "/load/{target}", "pathParameters": {"target": target},
+                            "body": "{}"}, None)
+    return resp["statusCode"], json.loads(resp["body"])
+
+
+def test_a_throttled_stack_read_is_tried_again_and_goes_through(mesh, monkeypatch, clock):
+    ready_service(mesh)
+    real, refusals = mesh.cfn.describe_stacks, [2]
+
+    def read_after_two_refusals(**kw):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise throttled()
+        return real(**kw)
+    monkeypatch.setattr(mesh.cfn, "describe_stacks", read_after_two_refusals)
+    assert api("PATCH", "one", {"tasks": 2})[0] == 202 and clock[0] - 1000 < handler.CFN_READ_DEADLINE_SECONDS
+
+
+def test_a_stack_read_still_throttled_is_a_429_never_a_404_or_a_409(mesh, monkeypatch, clock):
+    ready_service(mesh)
+    handler.create_load("mx-a", {"tps": 10})
+    calls = len(mesh.cfn.calls)
+
+    def always_throttled(**kw):
+        raise throttled()
+    monkeypatch.setattr(mesh.cfn, "describe_stacks", always_throttled)
+    for request in (lambda: api("DELETE", "one"), lambda: api("PATCH", "one", {"tasks": 2}),
+                    lambda: load_api("GET"), lambda: load_api("DELETE"),
+                    lambda: (lambda r: (r["statusCode"], json.loads(r["body"])))(handler.handler(
+                        {"httpMethod": "POST", "resource": "/load/{target}", "pathParameters": {"target": "mx-a"},
+                         "body": json.dumps({"tps": 20})}, None))):
+        start = clock[0]
+        code, out = request()
+        assert code == 429 and "try again" in out["error"]
+        assert clock[0] - start <= handler.CFN_READ_DEADLINE_SECONDS
+    assert len(mesh.cfn.calls) == calls and row(mesh)["status"] == "READY"  # nothing was changed or removed
+
+
+def test_a_stack_read_refused_for_another_reason_is_an_error_not_a_missing_stack(mesh, monkeypatch, clock):
+    ready_service(mesh)
+    refused = ClientError({"Error": {"Code": "AccessDenied", "Message": "not authorized"}}, "DescribeStacks")
+    monkeypatch.setattr(mesh.cfn, "describe_stacks", lambda **kw: (_ for _ in ()).throw(refused))
+    with pytest.raises(ClientError):
+        api("DELETE", "one")
+    assert row(mesh)["status"] == "READY"
+
+
+def test_a_throttled_read_doesn_t_take_a_starting_service_for_one_with_no_stack(mesh, monkeypatch, clock):
+    mesh.ddb.put_item(TableName="registry", Item={"name": {"S": "mx-a"}, "status": {"S": "CREATING"},
+                                                  "port": {"N": "8080"}, "requestedAt": {"S": "2026-01-01T00:00:00Z"}})
+    monkeypatch.setattr(mesh.cfn, "describe_stacks", lambda **kw: (_ for _ in ()).throw(throttled()))
+    assert api("DELETE", "one")[0] == 429 and row(mesh) is not None
+
+
 # In a burst of 195 creates, a POST /services that spends all of a 20 s retry
 # budget answers in up to 25.9 s: the rest of the request takes up to 5.9 s.
 REST_OF_A_CREATE_SECONDS = 25.9 - 20

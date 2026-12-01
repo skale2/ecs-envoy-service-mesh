@@ -116,14 +116,17 @@ class Busy(Exception):
 # 25.9 s, so 15 s leaves the rest of the request room: past 29 s the caller
 # gets a 504 for a create that then goes ahead.
 CFN_DEADLINE_SECONDS = 15
+# Reading a stack draws on the same budget, and a request that reads one then
+# writes it, an update or a delete, must still answer inside the 29 s.
+CFN_READ_DEADLINE_SECONDS = 5
 THROTTLED = {"Throttling", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"}
 
 
-def _cfn_write(call, **kwargs):
-    """A CloudFormation create, update or delete, tried again while it is
-    throttled, until CFN_DEADLINE_SECONDS; then Busy (429). Any other error
-    is raised at once."""
-    deadline, wait = time.monotonic() + CFN_DEADLINE_SECONDS, 0.5
+def _cfn_write(call, seconds=CFN_DEADLINE_SECONDS, **kwargs):
+    """A CloudFormation create, update or delete (or a read, given its
+    `seconds`), tried again while it is throttled, until `seconds` have
+    passed; then Busy (429). Any other error is raised at once."""
+    deadline, wait = time.monotonic() + seconds, 0.5
     while True:
         try:
             return call(**kwargs)
@@ -180,10 +183,14 @@ def _create_stack(stack_name, template_url, **params):
 
 
 def _stack(stack_name):
+    """The stack, or None if there is none. A throttled read is tried again,
+    and then is a 429: it is never taken for a stack that isn't there."""
     try:
-        return cfn.describe_stacks(StackName=stack_name)["Stacks"][0]
-    except cfn.exceptions.ClientError:
-        return None
+        return _cfn_write(cfn.describe_stacks, CFN_READ_DEADLINE_SECONDS, StackName=stack_name)["Stacks"][0]
+    except cfn.exceptions.ClientError as e:
+        if e.response["Error"]["Code"] == "ValidationError":  # "Stack with id ... does not exist"
+            return None
+        raise
 
 
 def _registry_row(name):
