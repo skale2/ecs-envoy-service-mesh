@@ -14,8 +14,8 @@ from moto import mock_dynamodb
 
 HERE = os.path.dirname(__file__)
 for var in ("SERVICE_TEMPLATE_URL", "NLB_SERVICE_TEMPLATE_URL", "ALB_SERVICE_TEMPLATE_URL", "LOAD_TEMPLATE_URL",
-            "DEMO_IMAGE", "LOAD_IMAGE", "CLUSTER", "CLUSTER_ARN", "MESH_DOMAIN", "S3_BUCKET", "CLOUDMAP_NAMESPACE_ID", "AWS_REGION",
-            "COMMAND_OUTPUT_BUCKET", "COMMAND_OUTPUT_PREFIX", "NAMESPACE_ID"):
+            "DEMO_IMAGE", "LOAD_IMAGE", "CLUSTER", "CLUSTER_ARN", "MESH_DOMAIN", "S3_BUCKET", "CLOUDMAP_NAMESPACE_ID",
+            "AWS_REGION", "COMMAND_OUTPUT_BUCKET", "COMMAND_OUTPUT_PREFIX", "NAMESPACE_ID"):
     os.environ.setdefault(var, "test")
 os.environ["REGISTRY_TABLE"] = "registry"
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-west-2")
@@ -49,8 +49,8 @@ class FakeCfn:
         self.calls.append(("create", StackName, {p["ParameterKey"]: p["ParameterValue"] for p in Parameters}))
         self.stacks[StackName] = {"StackName": StackName, "StackId": STACK_ID, "StackStatus": "CREATE_IN_PROGRESS",
                                   "CreationTime": datetime.now(timezone.utc),
-                                  "Parameters": [{"ParameterKey": p["ParameterKey"], "ParameterValue": p["ParameterValue"]}
-                                                 for p in Parameters]}
+                                  "Parameters": [{"ParameterKey": p["ParameterKey"],
+                                                  "ParameterValue": p["ParameterValue"]} for p in Parameters]}
         return {"StackId": STACK_ID}
 
     def update_stack(self, StackName, TemplateURL, Parameters):
@@ -59,9 +59,8 @@ class FakeCfn:
         # The states CloudFormation refuses an update in.
         if state.endswith("_IN_PROGRESS") or state.startswith(("ROLLBACK_", "DELETE_")) or state in (
                 "CREATE_FAILED", "UPDATE_ROLLBACK_FAILED"):
-            raise ClientError({"Error": {"Code": "ValidationError",
-                                         "Message": f"Stack is in {stack['StackStatus']} state and can not be updated."}},
-                              "UpdateStack")
+            message = f"Stack is in {stack['StackStatus']} state and can not be updated."
+            raise ClientError({"Error": {"Code": "ValidationError", "Message": message}}, "UpdateStack")
         old = {p["ParameterKey"]: p["ParameterValue"] for p in stack["Parameters"]}
         new = {p["ParameterKey"]: old[p["ParameterKey"]] if p.get("UsePreviousValue") else p["ParameterValue"]
                for p in Parameters}
@@ -83,7 +82,7 @@ class FakeCfn:
 
     def get_template_summary(self, TemplateURL):
         return {"Parameters": [{"ParameterKey": k} for k in ("ServiceName", "ImageUri", "AppPort", "DesiredCount",
-                                                              "Revision", "MeshclusterName")]}
+                                                             "Revision", "MeshclusterName")]}
 
     def get_paginator(self, op):
         assert op == "describe_stack_events"
@@ -169,9 +168,10 @@ def routed(mesh):
 
 def test_a_create_is_listed_creating_at_once_and_ready_when_its_stack_finishes(mesh):
     assert api("POST", "one", {"tasks": 2}) == (202, {"name": "mx-a", "hostname": "mx-a.test", "proxy": "envoy",
-                                                     "status": "CREATING"})
+                                                      "status": "CREATING"})
     r = row(mesh)
-    assert (r["status"], r["tasks"], r["image"], r["proxy"], r["stackId"]) == ("CREATING", "2", "demo-uri", "envoy", STACK_ID)
+    assert (r["status"], r["tasks"], r["image"], r["proxy"]) == ("CREATING", "2", "demo-uri", "envoy")
+    assert r["stackId"] == STACK_ID
     assert r["by"] == "arn:aws:iam::123456789012:user/tester" and r["requestedAt"].endswith("Z")
     assert mesh.cfn.calls[0][2]["Revision"]
     assert api("GET", "one")[1]["status"] == "CREATING" and routed(mesh) == []
@@ -187,16 +187,19 @@ def test_a_create_is_listed_creating_at_once_and_ready_when_its_stack_finishes(m
 def test_a_failed_create_is_failed_with_its_reason_and_never_routed(mesh):
     api("POST", "one", {"image": "not an image"})
     stack_says(mesh, "CREATE_FAILED", events=[
-        {"ResourceType": "AWS::CloudFormation::Stack", "LogicalResourceId": "mesh-svc-mx-a", "ResourceStatus": "CREATE_FAILED",
+        {"ResourceType": "AWS::CloudFormation::Stack", "LogicalResourceId": "mesh-svc-mx-a",
+         "ResourceStatus": "CREATE_FAILED",
          "ResourceStatusReason": "The following resource(s) failed to create: [ServiceTaskDef]."},
-        {"ResourceType": "AWS::ECS::TaskDefinition", "LogicalResourceId": "ServiceTaskDef", "ResourceStatus": "CREATE_FAILED",
+        {"ResourceType": "AWS::ECS::TaskDefinition", "LogicalResourceId": "ServiceTaskDef",
+         "ResourceStatus": "CREATE_FAILED",
          "ResourceStatusReason": "Invalid request provided: Container.image repository should not be null or empty."},
         {"ResourceType": "AWS::CloudFormation::Stack", "LogicalResourceId": "mesh-svc-mx-a",
          "ResourceStatus": "CREATE_IN_PROGRESS", "ResourceStatusReason": "User Initiated"},
     ])
     code, body = api("GET", "one")
     assert (code, body["status"]) == (200, "FAILED")
-    assert body["reason"] == "ServiceTaskDef: Invalid request provided: Container.image repository should not be null or empty."
+    assert body["reason"] == ("ServiceTaskDef: Invalid request provided: "
+                              "Container.image repository should not be null or empty.")
     assert routed(mesh) == []
 
 
@@ -332,7 +335,7 @@ def test_a_load_balanced_service_without_its_address_gets_no_cluster(mesh, monke
     assert sorted(written) == ["lb2"]
 
 
-# --------------------------------------------------------------------------- port changes, rollbacks, refusals by status, late stack events
+# ------------------------------------------------------- port changes, rollbacks, refusals by status, late stack events
 
 def nlb_ready(mesh):
     api("POST", "one", {"proxy": "nlb"})
@@ -370,8 +373,8 @@ def test_a_port_change_routes_only_once_the_stack_has_moved_the_listener_and_a_f
 
 
 def test_an_old_stack_s_delete_complete_during_a_re_create_leaves_the_new_row(mesh, monkeypatch):
-    mesh.cfn.stacks["old"] = {"StackName": "old", "StackId": OTHER_ID, "StackStatus": "DELETE_COMPLETE", "Parameters": [],
-                             "CreationTime": OLD}
+    mesh.cfn.stacks["old"] = {"StackName": "old", "StackId": OTHER_ID, "StackStatus": "DELETE_COMPLETE",
+                              "Parameters": [], "CreationTime": OLD}
     real = mesh.cfn.create_stack
 
     def create_while_the_old_delete_lands(**kw):
@@ -426,10 +429,14 @@ def test_a_load_test_needs_its_target_ready(mesh):
 
 def test_the_row_s_image_is_what_the_stack_runs(mesh):
     api("POST", "one", {"image": "demo"})
-    stack_says(mesh, "CREATE_IN_PROGRESS"); registry_entry_runs(mesh); stack_says(mesh, "CREATE_COMPLETE")
+    stack_says(mesh, "CREATE_IN_PROGRESS")
+    registry_entry_runs(mesh)
+    stack_says(mesh, "CREATE_COMPLETE")
     assert row(mesh)["image"] == "demo-uri"
     assert api("POST", "one", {"image": "perf"})[0] == 202 and row(mesh)["image"] == "perf-uri"
-    stack_says(mesh, "UPDATE_IN_PROGRESS"); registry_entry_runs(mesh); stack_says(mesh, "UPDATE_COMPLETE")
+    stack_says(mesh, "UPDATE_IN_PROGRESS")
+    registry_entry_runs(mesh)
+    stack_says(mesh, "UPDATE_COMPLETE")
     assert api("POST", "one", {"image": ""})[1]["image"] == "demo-uri"
 
 
@@ -444,8 +451,7 @@ def test_a_rollback_with_no_failed_resource_still_says_why(mesh):
     assert row(mesh)["reason"] == "the last change failed: rolled back"
 
 
-
-# --------------------------------------------------------------------------- older services, and writes that are lost or late
+# --------------------------------------------------------------------- older services, and writes that are lost or late
 
 def legacy_service(mesh):
     """A service from before rows had a status: an older template's stack, and
@@ -504,8 +510,7 @@ def test_a_row_deleted_while_its_stack_starts_stays_deleted(mesh, monkeypatch):
     assert row(mesh) is None
 
 
-
-# --------------------------------------------------------------------------- the dashboard's graph while a service deploys
+# ------------------------------------------------------------------------ the dashboard's graph while a service deploys
 
 def graph_of(monkeypatch, tasks=(), stats=None):
     """/graph's nodes, {id: (status, tasks, kind)}, and its edges, given the
