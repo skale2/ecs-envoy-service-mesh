@@ -12,6 +12,9 @@ import * as path from 'path';
 import { Construct } from 'constructs';
 import { CommandOutputLocation, MeshRef } from '../mesh';
 
+/** Adds an Allow statement to the handler's role. */
+type Allow = (actions: string[], resources: string[]) => void;
+
 export interface MeshServiceApiProps {
   /** The mesh's VPC, which GET /graph runs inside. */
   readonly vpc: ec2.IVpc;
@@ -104,93 +107,13 @@ export class MeshServiceApi extends Construct {
     // POST writes a service's row before it starts the stack.
     allow(['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], [props.registryTable.tableArn]);
 
-    // A service's status follows its stack: CloudFormation reports every
-    // status change of a mesh-svc-* stack, and status.py writes it to the row.
-    const serviceStacks = stackArn('mesh-svc-');
-    const status = new lambda.Function(this, 'Status', {
-      runtime: lambda.Runtime.PYTHON_3_11,
-      handler: 'status.handler',
-      code,
-      timeout: cdk.Duration.seconds(30),
-      environment: { REGISTRY_TABLE: props.registryTable.tableName },
-    });
-    status.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:UpdateItem', 'dynamodb:DeleteItem', 'dynamodb:Scan'],
-      resources: [props.registryTable.tableArn],
-    }));
-    status.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents'],
-      resources: [`${serviceStacks}*`],
-    }));
-    new events.Rule(this, 'ServiceStackStatus', {
-      eventPattern: {
-        source: ['aws.cloudformation'],
-        detailType: ['CloudFormation Stack Status Change'],
-        detail: { 'stack-id': events.Match.prefix(serviceStacks) },
-      },
-      targets: [new events_targets.LambdaFunction(status)],
-    });
-    // And a sweep of DELETING rows, in case a stack's last event is lost.
-    new events.Rule(this, 'DeletingSweep', {
-      schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
-      targets: [new events_targets.LambdaFunction(status)],
-    });
+    addStatusFollower(this, code, props.registryTable, stackArn('mesh-svc-'));
 
     // Create, scale and delete service and load-test stacks, and nothing else.
     allow(['cloudformation:CreateStack', 'cloudformation:UpdateStack', 'cloudformation:DeleteStack'],
       [stackArn('mesh-svc-*'), stackArn('mesh-load-*')]);
     allow(['cloudformation:DescribeStacks', 'cloudformation:ListStacks', 'cloudformation:GetTemplateSummary'], ['*']);
-
-    // CloudFormation runs those templates with this role's identity, so it
-    // needs everything their resources do across create and delete, including
-    // the tagging and describe calls the resource handlers make internally.
-    allow([
-      'ecs:RegisterTaskDefinition', 'ecs:DeregisterTaskDefinition', 'ecs:DescribeTaskDefinition',
-      'ecs:DescribeServices', 'ecs:TagResource', 'ecs:UntagResource',
-      'servicediscovery:CreateService', 'servicediscovery:DeleteService', 'servicediscovery:GetService',
-      'servicediscovery:TagResource', 'servicediscovery:UntagResource',
-      'servicediscovery:ListTagsForResource',
-      'logs:DescribeLogGroups',
-    ], ['*']);
-    // ECS::Service's handler describes the cluster a service goes in.
-    allow(['ecs:DescribeClusters'], [stack.formatArn({
-      service: 'ecs', resource: 'cluster', resourceName: props.mesh.clusterName,
-      arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
-    })]);
-    // Only the ECS services and log groups the templates name: service-<name>
-    // in the mesh's cluster, and /ecs/<meshDomain>/<name>.
-    allow(['ecs:CreateService', 'ecs:DeleteService', 'ecs:UpdateService'], [stack.formatArn({
-      service: 'ecs', resource: 'service', resourceName: `${props.mesh.clusterName}/service-*`,
-      arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
-    })]);
-    allow([
-      'logs:CreateLogGroup', 'logs:DeleteLogGroup', 'logs:PutRetentionPolicy',
-      'logs:TagResource', 'logs:UntagResource', 'logs:ListTagsForResource',
-    ], [meshLogGroups]);
-    // ...and, for a service fronted by a load balancer, that balancer and the
-    // record that points the service's name at it.
-    allow([
-      'elasticloadbalancing:CreateLoadBalancer', 'elasticloadbalancing:DeleteLoadBalancer',
-      'elasticloadbalancing:ModifyLoadBalancerAttributes',
-      'elasticloadbalancing:CreateTargetGroup', 'elasticloadbalancing:DeleteTargetGroup',
-      'elasticloadbalancing:ModifyTargetGroup', 'elasticloadbalancing:ModifyTargetGroupAttributes',
-      'elasticloadbalancing:CreateListener', 'elasticloadbalancing:DeleteListener', 'elasticloadbalancing:ModifyListener',
-      'elasticloadbalancing:AddTags', 'elasticloadbalancing:RemoveTags', 'elasticloadbalancing:Describe*',
-      'ec2:DescribeSubnets', 'ec2:DescribeVpcs', 'ec2:DescribeSecurityGroups', 'ec2:DescribeInternetGateways',
-      'ec2:DescribeAccountAttributes', 'ec2:DescribeNetworkInterfaces', 'ec2:DescribeAddresses',
-    ], ['*']);
-    // ...and the service's CloudWatch dashboard, mesh-<service>.
-    allow(['cloudwatch:PutDashboard', 'cloudwatch:GetDashboard', 'cloudwatch:DeleteDashboards'],
-      [`arn:${stack.partition}:cloudwatch::${stack.account}:dashboard/mesh-*`]);
-    allow(['route53:GetHostedZone', 'route53:ChangeResourceRecordSets', 'route53:ListResourceRecordSets'],
-      [`arn:${stack.partition}:route53:::hostedzone/${props.mesh.hostedZoneId}`]);
-    allow(['route53:GetChange'], [`arn:${stack.partition}:route53:::change/*`]);
-    allow(['iam:PassRole'], props.passRoleArns);
-    allow(['ssm:GetParameters'], [stack.formatArn({
-      service: 'ssm', resource: 'parameter', resourceName: `${props.prefix}-mesh/*`,
-      arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
-    })]);
-    allow(['lambda:InvokeFunction'], [props.mesh.registryWriterArn]);
+    allowTemplateResources(allow, stack, props, meshLogGroups);
 
     // GET /load/{target} reads each window's results from the load
     // generator's logs.
@@ -274,4 +197,94 @@ export class MeshServiceApi extends Construct {
     metrics.addMethod('GET', graphIntegration);
     metrics.addResource('{target}').addMethod('GET', graphIntegration);
   }
+}
+
+/**
+ * A service's status follows its stack: CloudFormation reports every status
+ * change of a mesh-svc-* stack, and status.py writes it to the row.
+ */
+function addStatusFollower(scope: Construct, code: lambda.Code, registryTable: dynamodb.ITable, serviceStacks: string): void {
+  const status = new lambda.Function(scope, 'Status', {
+    runtime: lambda.Runtime.PYTHON_3_11,
+    handler: 'status.handler',
+    code,
+    timeout: cdk.Duration.seconds(30),
+    environment: { REGISTRY_TABLE: registryTable.tableName },
+  });
+  status.addToRolePolicy(new iam.PolicyStatement({
+    actions: ['dynamodb:UpdateItem', 'dynamodb:DeleteItem', 'dynamodb:Scan'],
+    resources: [registryTable.tableArn],
+  }));
+  status.addToRolePolicy(new iam.PolicyStatement({
+    actions: ['cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents'],
+    resources: [`${serviceStacks}*`],
+  }));
+  new events.Rule(scope, 'ServiceStackStatus', {
+    eventPattern: {
+      source: ['aws.cloudformation'],
+      detailType: ['CloudFormation Stack Status Change'],
+      detail: { 'stack-id': events.Match.prefix(serviceStacks) },
+    },
+    targets: [new events_targets.LambdaFunction(status)],
+  });
+  // And a sweep of DELETING rows, in case a stack's last event is lost.
+  new events.Rule(scope, 'DeletingSweep', {
+    schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
+    targets: [new events_targets.LambdaFunction(status)],
+  });
+}
+
+/**
+ * CloudFormation runs the templates with the handler's identity, so its role
+ * needs everything their resources do across create and delete, including
+ * the tagging and describe calls the resource handlers make internally.
+ */
+function allowTemplateResources(allow: Allow, stack: cdk.Stack, props: MeshServiceApiProps, meshLogGroups: string): void {
+  allow([
+    'ecs:RegisterTaskDefinition', 'ecs:DeregisterTaskDefinition', 'ecs:DescribeTaskDefinition',
+    'ecs:DescribeServices', 'ecs:TagResource', 'ecs:UntagResource',
+    'servicediscovery:CreateService', 'servicediscovery:DeleteService', 'servicediscovery:GetService',
+    'servicediscovery:TagResource', 'servicediscovery:UntagResource',
+    'servicediscovery:ListTagsForResource',
+    'logs:DescribeLogGroups',
+  ], ['*']);
+  // ECS::Service's handler describes the cluster a service goes in.
+  allow(['ecs:DescribeClusters'], [stack.formatArn({
+    service: 'ecs', resource: 'cluster', resourceName: props.mesh.clusterName,
+    arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
+  })]);
+  // Only the ECS services and log groups the templates name: service-<name>
+  // in the mesh's cluster, and /ecs/<meshDomain>/<name>.
+  allow(['ecs:CreateService', 'ecs:DeleteService', 'ecs:UpdateService'], [stack.formatArn({
+    service: 'ecs', resource: 'service', resourceName: `${props.mesh.clusterName}/service-*`,
+    arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
+  })]);
+  allow([
+    'logs:CreateLogGroup', 'logs:DeleteLogGroup', 'logs:PutRetentionPolicy',
+    'logs:TagResource', 'logs:UntagResource', 'logs:ListTagsForResource',
+  ], [meshLogGroups]);
+  // ...and, for a service fronted by a load balancer, that balancer and the
+  // record that points the service's name at it.
+  allow([
+    'elasticloadbalancing:CreateLoadBalancer', 'elasticloadbalancing:DeleteLoadBalancer',
+    'elasticloadbalancing:ModifyLoadBalancerAttributes',
+    'elasticloadbalancing:CreateTargetGroup', 'elasticloadbalancing:DeleteTargetGroup',
+    'elasticloadbalancing:ModifyTargetGroup', 'elasticloadbalancing:ModifyTargetGroupAttributes',
+    'elasticloadbalancing:CreateListener', 'elasticloadbalancing:DeleteListener', 'elasticloadbalancing:ModifyListener',
+    'elasticloadbalancing:AddTags', 'elasticloadbalancing:RemoveTags', 'elasticloadbalancing:Describe*',
+    'ec2:DescribeSubnets', 'ec2:DescribeVpcs', 'ec2:DescribeSecurityGroups', 'ec2:DescribeInternetGateways',
+    'ec2:DescribeAccountAttributes', 'ec2:DescribeNetworkInterfaces', 'ec2:DescribeAddresses',
+  ], ['*']);
+  // ...and the service's CloudWatch dashboard, mesh-<service>.
+  allow(['cloudwatch:PutDashboard', 'cloudwatch:GetDashboard', 'cloudwatch:DeleteDashboards'],
+    [`arn:${stack.partition}:cloudwatch::${stack.account}:dashboard/mesh-*`]);
+  allow(['route53:GetHostedZone', 'route53:ChangeResourceRecordSets', 'route53:ListResourceRecordSets'],
+    [`arn:${stack.partition}:route53:::hostedzone/${props.mesh.hostedZoneId}`]);
+  allow(['route53:GetChange'], [`arn:${stack.partition}:route53:::change/*`]);
+  allow(['iam:PassRole'], props.passRoleArns);
+  allow(['ssm:GetParameters'], [stack.formatArn({
+    service: 'ssm', resource: 'parameter', resourceName: `${props.prefix}-mesh/*`,
+    arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
+  })]);
+  allow(['lambda:InvokeFunction'], [props.mesh.registryWriterArn]);
 }
