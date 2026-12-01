@@ -10,13 +10,6 @@ target-version = "py311"
 # pycodestyle's errors and warnings, and pyflakes.
 select = ["E", "W", "F"]
 
-[tool.ruff.lint.per-file-ignores]
-# The per-service xDS change is rewriting these files; they lint clean when it lands.
-"xds-transformer/aws_io.py" = ["E501"]
-"tests/test_discovery.py" = ["E501"]
-"tests/test_per_service_xds.py" = ["E501", "F541"]
-"tests/test_readiness.py" = ["E501", "E702", "F401"]
-
 [tool.black]
 line-length = 120
 target-version = ["py311"]

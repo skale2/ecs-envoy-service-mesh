@@ -85,7 +85,8 @@ def test_with_every_task_still_starting_it_is_a_409_in_words(ecs):
     ecs.tasks = {PENDING: task(PENDING, "10.0.44.9", "us-west-2b", last="PENDING")}
     picked, error = handler._pick_task("envoy-b", None)
     assert picked is None and error["statusCode"] == 409
-    assert json.loads(error["body"])["error"] == "no task of service 'envoy-b' is running yet; try again in a few seconds"
+    assert json.loads(error["body"])["error"] == ("no task of service 'envoy-b' is running yet; "
+                                                  "try again in a few seconds")
 
 
 def test_opening_and_going_on_use_the_same_test(ecs, monkeypatch):

@@ -158,7 +158,8 @@ def service_counts(cluster):
     arns = list(paginate(ecs, "list_services", "serviceArns", cluster=cluster))
     batches = [arns[i:i + DESCRIBE_BATCH_SERVICES] for i in range(0, len(arns), DESCRIBE_BATCH_SERVICES)]
     with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
-        pages = list(pool.map(lambda batch: ecs.describe_services(cluster=cluster, services=batch)["services"], batches))
+        pages = list(pool.map(lambda batch: ecs.describe_services(cluster=cluster, services=batch)["services"],
+                              batches))
     counts = {}
     for svc in (svc for page in pages for svc in page):
         primary = next((d for d in svc.get("deployments", []) if d.get("status") == "PRIMARY"), {})

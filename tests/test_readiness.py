@@ -1,13 +1,10 @@
 """A new service is READY, and routed, once one of its tasks is up, without
 waiting the ~40 s more its stack takes to finish; a load test is RUNNING once
 a generator task runs."""
-import io
 import os
 import sys
-from datetime import datetime, timedelta, timezone
 
 import yaml
-from botocore.exceptions import ClientError
 
 for var in ("SERVICE_TEMPLATE_URL", "NLB_SERVICE_TEMPLATE_URL", "ALB_SERVICE_TEMPLATE_URL", "LOAD_TEMPLATE_URL",
             "DEMO_IMAGE", "LOAD_IMAGE", "REGISTRY_TABLE", "CLUSTER", "CLUSTER_ARN", "MESH_DOMAIN", "S3_BUCKET",
@@ -38,7 +35,8 @@ def test_a_service_being_created_is_ready_once_a_task_runs_and_the_mesh_routes_i
 
 def test_only_a_mesh_service_with_a_port_goes_ready_early():
     running = {"mx-a": {"desired": 1, "running": 1}}
-    assert handler._status(row("CREATING", proxy="nlb"), running, {"mx-a"}) == "CREATING"  # its stack writes the address
+    # Its stack writes the address.
+    assert handler._status(row("CREATING", proxy="nlb"), running, {"mx-a"}) == "CREATING"
     assert handler._status(row("CREATING", port=False), running, {"mx-a"}) == "CREATING"
 
 
@@ -115,12 +113,15 @@ def test_a_deploying_row_with_no_tasks_gets_no_route(monkeypatch):
 def test_get_services_reuses_task_counts_for_a_few_seconds(monkeypatch):
     calls = []
     rows = [row("READY")]
-    monkeypatch.setattr(handler.ddb, "get_paginator", lambda op: type("P", (), {"paginate": lambda self, **kw: [{"Items": rows}]})())
-    monkeypatch.setattr(handler, "_task_counts", lambda names: calls.append(list(names)) or {n: {"desired": 1, "running": 1} for n in names})
+    monkeypatch.setattr(handler.ddb, "get_paginator",
+                        lambda op: type("P", (), {"paginate": lambda self, **kw: [{"Items": rows}]})())
+    monkeypatch.setattr(handler, "_task_counts",
+                        lambda names: calls.append(list(names)) or {n: {"desired": 1, "running": 1} for n in names})
     monkeypatch.setattr(handler, "_list_counts", {"at": 0.0, "names": set(), "counts": {}})
     clock = [1000.0]
     monkeypatch.setattr(handler.time, "time", lambda: clock[0])
-    handler.list_services(); handler.list_services()
+    handler.list_services()
+    handler.list_services()
     assert len(calls) == 1
     rows.append({"name": {"S": "mx-b"}, "status": {"S": "CREATING"}, "proxy": {"S": "envoy"}, "port": {"N": "8080"}})
     handler.list_services()  # a new service is counted at once
@@ -135,7 +136,8 @@ def test_a_row_ecs_has_no_service_for_yet_doesn_t_defeat_the_cache(monkeypatch):
     monkeypatch.setattr(handler.ddb, "get_paginator",
                         lambda op: type("P", (), {"paginate": lambda self, **kw: [{"Items": rows}]})())
     # ECS returns nothing for a service its stack hasn't made yet.
-    monkeypatch.setattr(handler, "_task_counts", lambda names: calls.append(1) or {"mx-a": {"desired": 1, "running": 1}})
+    monkeypatch.setattr(handler, "_task_counts",
+                        lambda names: calls.append(1) or {"mx-a": {"desired": 1, "running": 1}})
     monkeypatch.setattr(handler, "_list_counts", {"at": 0.0, "names": set(), "counts": {}})
     for _ in range(5):
         handler.list_services()

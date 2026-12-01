@@ -162,7 +162,8 @@ def test_a_service_that_says_it_calls_nothing_gets_itself_and_passthrough(s3, mo
 
 
 def test_a_service_on_a_port_the_edge_doesn_t_serve_is_in_every_scope(s3, monkeypatch):
-    run(monkeypatch, s3, {**MESH, "a": service(["b"]), "x": {**service(), "port": 9000}}, {**TASKS, "x": [task("10.0.0.6")]})
+    mesh = {**MESH, "a": service(["b"]), "x": {**service(), "port": 9000}}
+    run(monkeypatch, s3, mesh, {**TASKS, "x": [task("10.0.0.6")]})
     assert clusters(files(s3, "a")["cds.yaml"]) == ["a", "b", "x", "passthrough"]
 
 
@@ -257,7 +258,8 @@ def test_the_whole_mesh_s_files_are_the_same_with_per_service_files_or_without(s
 def test_a_task_listens_on_its_service_s_port_when_cloud_map_has_none(s3, monkeypatch):
     """ECS registers no AWS_INSTANCE_PORT for the mesh's services, so a
     service created with --port 9000 must get 9000 endpoints, not 8080."""
-    run(monkeypatch, s3, {"x": {**service(), "port": 9000}}, {"x": [{"ip": "10.0.0.6", "port": None, "az": "us-west-2a"}]})
+    no_port = {"ip": "10.0.0.6", "port": None, "az": "us-west-2a"}
+    run(monkeypatch, s3, {"x": {**service(), "port": 9000}}, {"x": [no_port]})
     for key in ("mesh/eds.yaml", f"{OWN}/x/eds.yaml"):
         lb = yaml.safe_load(s3.objects[key])["resources"][0]["endpoints"][0]["lb_endpoints"][0]
         assert lb["endpoint"]["address"]["socket_address"] == {"address": "10.0.0.6", "port_value": 9000}, key
@@ -282,8 +284,8 @@ def test_a_service_created_again_or_back_from_no_tasks_waits_for_its_routing_aga
     READY SIDECAR_POLL_SECONDS after edsAt)."""
     clock, seen = [100], []
     monkeypatch.setattr(transformer, "datetime", types.SimpleNamespace(now=lambda tz=None: clock[0]))
-    monkeypatch.setattr(transformer.status_snapshot, "write",
-                        lambda bucket, cluster, endpoints, eds: seen.append(({n: len(t) for n, t in endpoints.items()}, eds)))
+    monkeypatch.setattr(transformer.status_snapshot, "write", lambda bucket, cluster, endpoints, eds: seen.append(
+        ({n: len(t) for n, t in endpoints.items()}, eds)))
     steps = [(MESH, TASKS), (MESH, TASKS), ({"b": service(), "c": service()}, TASKS), (MESH, TASKS),
              (MESH, {**TASKS, "a": []}), (MESH, TASKS)]
     for when, (services, tasks) in zip((100, 150, 200, 300, 400, 500), steps):
@@ -356,7 +358,8 @@ def test_with_no_files_of_its_own_a_proxy_reads_the_mesh_s_four_files_then_moves
     monkeypatch.setattr(transformer, "PER_SERVICE", False)  # a transformer from before per-service files
     run(monkeypatch, s3, {**MESH, "a": service(["b"])})
     proxy.poll()
-    assert s3.ops("get") == [f"{OWN}/a/cds.yaml"] + [f"mesh/{n}" for n in ("cds.yaml", "eds.yaml", "lds.yaml", "rds.yaml")]
+    assert s3.ops("get") == [f"{OWN}/a/cds.yaml"] + [f"mesh/{n}" for n in ("cds.yaml", "eds.yaml", "lds.yaml",
+                                                                          "rds.yaml")]
     for name in FOUR:
         assert proxy.file(name) == s3.objects[f"mesh/{name}"], name
     assert endpoint_files(proxy) == split(s3.objects["mesh/eds.yaml"])

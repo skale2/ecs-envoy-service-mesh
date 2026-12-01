@@ -175,4 +175,5 @@ def test_a_task_with_no_port_in_cloud_map_has_none(aws, monkeypatch):
     aws({"x": ["t1"]}, {"t1": RUNNING})
     monkeypatch.setattr(aws_io.cloudmap, "discover_instances", lambda **_: {"Instances": [
         {"InstanceId": "t1", "Attributes": {"AWS_INSTANCE_IPV4": "10.0.0.1", "AVAILABILITY_ZONE": "us-west-2a"}}]})
-    assert aws_io.discover_endpoints("ns-1", ["x"], CLUSTER)["x"] == [{"ip": "10.0.0.1", "port": None, "az": "us-west-2a"}]
+    found = aws_io.discover_endpoints("ns-1", ["x"], CLUSTER)
+    assert found["x"] == [{"ip": "10.0.0.1", "port": None, "az": "us-west-2a"}]

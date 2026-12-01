@@ -901,7 +901,8 @@ def test_botocore_tries_each_cloudformation_call_once_so_the_deadline_is_ours():
     assert (config.connect_timeout, config.read_timeout) == (handler.CFN_CONNECT_SECONDS, handler.CFN_READ_SECONDS)
 
 
-@pytest.mark.parametrize("method, body, call", [("DELETE", None, "delete_stack"), ("PATCH", {"tasks": 2}, "update_stack"),
+@pytest.mark.parametrize("method, body, call", [("DELETE", None, "delete_stack"),
+                                                ("PATCH", {"tasks": 2}, "update_stack"),
                                                 ("POST", {}, "create_stack")])
 def test_a_throttled_call_starts_no_attempt_past_the_request_s_deadline(mesh, monkeypatch, clock, method, body, call):
     if method != "POST":
