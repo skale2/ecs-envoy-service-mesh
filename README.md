@@ -348,6 +348,18 @@ python3 -m pytest
 ruff check .
 ```
 
+## Development
+
+Every push and pull request type-checks, lints and synthesizes the CDK app (`.github/workflows/cdk.yml`). The same checks, from `cdk/`:
+
+```bash
+npm run typecheck        # tsc
+npm run lint:install     # once: ESLint, typescript-eslint and Prettier, left out of the lockfile
+npm run lint             # ESLint
+npm run synth:templates  # the service API's templates: git diff shows nothing if they are current
+npx cdk synth --quiet    # the mesh stack
+```
+
 ## Cleanup
 
 The services and load tests you created through the API are CloudFormation stacks of their own (`mesh-svc-<name>` and `mesh-load-<target>`), outside the CDK app, and their ECS services and load balancers keep the mesh's cluster and VPC from being deleted. Delete them first, and wait until `mesh list` and `mesh load list` no longer show them:
