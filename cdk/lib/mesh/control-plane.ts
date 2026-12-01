@@ -57,8 +57,6 @@ export class MeshControlPlane extends Construct {
   constructor(scope: Construct, id: string, props: MeshControlPlaneProps) {
     super(scope, id);
 
-    const { vpc } = props;
-
     // API-only (HTTP), so it creates no DNS records to compete with the zone
     // below: Cloud Map only holds task IPs for the transformer to read.
     this.namespace = new servicediscovery.HttpNamespace(this, 'Namespace', {
@@ -69,11 +67,9 @@ export class MeshControlPlane extends Construct {
     // wildcard record pointing at the edge proxy's NLB (see Mesh).
     this.hostedZone = new route53.PrivateHostedZone(this, 'HostedZone', {
       zoneName: props.meshDomain,
-      vpc,
+      vpc: props.vpc,
     });
 
-    // Envoy's config. Proxies poll it with conditional GETs, so an unchanged
-    // file costs a 304 and no download (see envoy-sidecar/refresh.py).
     this.accessLogBucket = new s3.Bucket(this, 'XdsAccessLogBucket', {
       encryption: s3.BucketEncryption.S3_MANAGED,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
@@ -82,6 +78,8 @@ export class MeshControlPlane extends Construct {
       autoDeleteObjects: true,
     });
 
+    // Envoy's config. Proxies poll it with conditional GETs, so an unchanged
+    // file costs a 304 and no download (see envoy-sidecar/refresh.py).
     this.xdsBucket = new s3.Bucket(this, 'XdsBucket', {
       versioned: true,
       encryption: s3.BucketEncryption.S3_MANAGED,
@@ -157,96 +155,13 @@ export class MeshControlPlane extends Construct {
     });
     this.xdsBucket.grantRead(this.envoyTaskRole);
 
-    // The control plane: one Lambda that reads the registry and AWS Cloud Map
-    // and writes Envoy's config to S3, as a manifest and per-service shards
-    // (and the whole mesh as four files). No xDS server, no stream, and
-    // nothing running between invocations.
-    const projectRoot = path.join(__dirname, '..', '..', '..');
-    const transformerFn = new lambda.Function(this, 'TransformerFn', {
-      runtime: lambda.Runtime.PYTHON_3_11,
-      handler: 'transformer.handler',
-      code: lambda.Code.fromAsset(path.join(projectRoot, 'xds-transformer'), {
-        // Local test runs' bytecode would change the asset with no change to the code.
-        exclude: ['__pycache__', '*.pyc'],
-        bundling: {
-          image: lambda.Runtime.PYTHON_3_11.bundlingImage,
-          command: [
-            'bash', '-c',
-            'pip install -r requirements.txt -t /asset-output && cp -au . /asset-output',
-          ],
-        },
-      }),
-      timeout: cdk.Duration.minutes(2),
-      // Memory buys vCPUs, which the Cloud Map fan-out and the YAML need; it's
-      // cheap because only one invocation ever runs, for a few seconds.
-      memorySize: 4096,
-      // Every invocation re-derives everything, so one at a time is enough, and
-      // a burst of task events collapses into a couple of passes.
-      reservedConcurrentExecutions: 1,
-      environment: {
-        S3_BUCKET: this.xdsBucket.bucketName,
-        CLOUDMAP_NAMESPACE_ID: this.namespace.namespaceId,
-        MESH_DOMAIN: props.meshDomain,
-        REGISTRY_TABLE: this.registryTable.tableName,
-        CLUSTER_ARN: props.clusterArn,
-        EDGE_PORTS: props.edgePorts.join(','),
-      },
-    });
-
-    this.xdsBucket.grantReadWrite(transformerFn);
-    this.registryTable.grantReadData(transformerFn);
-    // ListServices and DiscoverInstances do not support resource-level IAM
-    // scoping, so they take 'resources: ["*"]'. The Lambda itself filters by
-    // namespace.
-    transformerFn.addToRolePolicy(new iam.PolicyStatement({
-      effect: iam.Effect.ALLOW,
-      actions: ['servicediscovery:ListServices', 'servicediscovery:GetNamespace', 'servicediscovery:DiscoverInstances'],
-      resources: ['*'],
-    }));
-    // To leave out the tasks ECS is stopping, and to count every service's
-    // tasks for the status snapshot the service API reads. Only this cluster's.
-    transformerFn.addToRolePolicy(new iam.PolicyStatement({
-      effect: iam.Effect.ALLOW,
-      actions: ['ecs:DescribeTasks', 'ecs:ListServices', 'ecs:DescribeServices'],
-      resources: ['*'],
-      conditions: { ArnEquals: { 'ecs:cluster': props.clusterArn } },
-    }));
-
-    // Only one invocation runs at a time, so a burst of task events queues up,
-    // and every queued event still runs a full pass. Drop events older than a
-    // minute: each pass re-derives everything, and the schedule below runs one
-    // every minute anyway. Without a limit, a burst keeps passes running nearly
-    // back to back long after it ends, drawing on the Cloud Map budget ECS
-    // registers tasks with.
-    transformerFn.configureAsyncInvoke({
-      maxEventAge: cdk.Duration.minutes(1),
-      retryAttempts: 0,
-    });
-
-    // Three triggers, all running the same pass (see transformer.handler).
-
-    // 1. Task state changes: deploys, scaling and host failures.
-    new events.Rule(this, 'TaskStateChange', {
-      eventPattern: {
-        source: ['aws.ecs'],
-        detailType: ['ECS Task State Change'],
-        detail: { clusterArn: [props.clusterArn] },
-      },
-      targets: [new events_targets.LambdaFunction(transformerFn)],
-    });
-
-    // 2. Registry writes, so a new service gets config as soon as it's registered.
-    transformerFn.addEventSource(new lambda_sources.DynamoEventSource(this.registryTable, {
-      startingPosition: lambda.StartingPosition.LATEST,
-      batchSize: 100,
-      maxBatchingWindow: cdk.Duration.seconds(1),
-      retryAttempts: 2,
-    }));
-
-    // 3. A one-minute schedule, as a backstop for a dropped event.
-    new events.Rule(this, 'TransformerSchedule', {
-      schedule: events.Schedule.rate(cdk.Duration.minutes(1)),
-      targets: [new events_targets.LambdaFunction(transformerFn)],
+    addTransformer(this, {
+      xdsBucket: this.xdsBucket,
+      namespace: this.namespace,
+      registryTable: this.registryTable,
+      meshDomain: props.meshDomain,
+      clusterArn: props.clusterArn,
+      edgePorts: props.edgePorts,
     });
 
     new cdk.CfnOutput(this, 'ServiceRegistryTable', {
@@ -254,4 +169,108 @@ export class MeshControlPlane extends Construct {
       description: 'DynamoDB table holding the mesh service registry',
     });
   }
+}
+
+/** What the transformer reads and writes, and what it is told. */
+interface TransformerProps {
+  readonly xdsBucket: s3.IBucket;
+  readonly namespace: servicediscovery.INamespace;
+  readonly registryTable: dynamodb.ITable;
+  readonly meshDomain: string;
+  readonly clusterArn: string;
+  readonly edgePorts: number[];
+}
+
+/**
+ * The control plane: one Lambda that reads the registry and AWS Cloud Map
+ * and writes Envoy's config to S3, as a manifest and per-service shards
+ * (and the whole mesh as four files). No xDS server, no stream, and
+ * nothing running between invocations.
+ */
+function addTransformer(scope: Construct, props: TransformerProps): void {
+  const projectRoot = path.join(__dirname, '..', '..', '..');
+  const transformerFn = new lambda.Function(scope, 'TransformerFn', {
+    runtime: lambda.Runtime.PYTHON_3_11,
+    handler: 'transformer.handler',
+    code: lambda.Code.fromAsset(path.join(projectRoot, 'xds-transformer'), {
+      // Local test runs' bytecode would change the asset with no change to the code.
+      exclude: ['__pycache__', '*.pyc'],
+      bundling: {
+        image: lambda.Runtime.PYTHON_3_11.bundlingImage,
+        command: [
+          'bash', '-c',
+          'pip install -r requirements.txt -t /asset-output && cp -au . /asset-output',
+        ],
+      },
+    }),
+    timeout: cdk.Duration.minutes(2),
+    // Memory buys vCPUs, which the Cloud Map fan-out and the YAML need; it's
+    // cheap because only one invocation ever runs, for a few seconds.
+    memorySize: 4096,
+    // Every invocation re-derives everything, so one at a time is enough, and
+    // a burst of task events collapses into a couple of passes.
+    reservedConcurrentExecutions: 1,
+    environment: {
+      S3_BUCKET: props.xdsBucket.bucketName,
+      CLOUDMAP_NAMESPACE_ID: props.namespace.namespaceId,
+      MESH_DOMAIN: props.meshDomain,
+      REGISTRY_TABLE: props.registryTable.tableName,
+      CLUSTER_ARN: props.clusterArn,
+      EDGE_PORTS: props.edgePorts.join(','),
+    },
+  });
+
+  props.xdsBucket.grantReadWrite(transformerFn);
+  props.registryTable.grantReadData(transformerFn);
+  // ListServices and DiscoverInstances do not support resource-level IAM
+  // scoping, so they take 'resources: ["*"]'. The Lambda itself filters by
+  // namespace.
+  transformerFn.addToRolePolicy(new iam.PolicyStatement({
+    actions: ['servicediscovery:ListServices', 'servicediscovery:GetNamespace', 'servicediscovery:DiscoverInstances'],
+    resources: ['*'],
+  }));
+  // To leave out the tasks ECS is stopping, and to count every service's
+  // tasks for the status snapshot the service API reads. Only this cluster's.
+  transformerFn.addToRolePolicy(new iam.PolicyStatement({
+    actions: ['ecs:DescribeTasks', 'ecs:ListServices', 'ecs:DescribeServices'],
+    resources: ['*'],
+    conditions: { ArnEquals: { 'ecs:cluster': props.clusterArn } },
+  }));
+
+  // Only one invocation runs at a time, so a burst of task events queues up,
+  // and every queued event still runs a full pass. Drop events older than a
+  // minute: each pass re-derives everything, and the schedule below runs one
+  // every minute anyway. Without a limit, a burst keeps passes running nearly
+  // back to back long after it ends, drawing on the Cloud Map budget ECS
+  // registers tasks with.
+  transformerFn.configureAsyncInvoke({
+    maxEventAge: cdk.Duration.minutes(1),
+    retryAttempts: 0,
+  });
+
+  // Three triggers, all running the same pass (see transformer.handler).
+
+  // 1. Task state changes: deploys, scaling and host failures.
+  new events.Rule(scope, 'TaskStateChange', {
+    eventPattern: {
+      source: ['aws.ecs'],
+      detailType: ['ECS Task State Change'],
+      detail: { clusterArn: [props.clusterArn] },
+    },
+    targets: [new events_targets.LambdaFunction(transformerFn)],
+  });
+
+  // 2. Registry writes, so a new service gets config as soon as it's registered.
+  transformerFn.addEventSource(new lambda_sources.DynamoEventSource(props.registryTable, {
+    startingPosition: lambda.StartingPosition.LATEST,
+    batchSize: 100,
+    maxBatchingWindow: cdk.Duration.seconds(1),
+    retryAttempts: 2,
+  }));
+
+  // 3. A one-minute schedule, as a backstop for a dropped event.
+  new events.Rule(scope, 'TransformerSchedule', {
+    schedule: events.Schedule.rate(cdk.Duration.minutes(1)),
+    targets: [new events_targets.LambdaFunction(transformerFn)],
+  });
 }
