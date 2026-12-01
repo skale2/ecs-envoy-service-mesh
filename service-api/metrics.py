@@ -15,6 +15,7 @@ service's Envoys calling one target. Every series is one of Envoy's own
 stats; nothing here is a metric of its own.
 """
 import json
+import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,9 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
 # The newest minutes are still arriving from the agents, and a partial
 # minute would read as a drop in traffic.
 SETTLE = timedelta(minutes=2)
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 sd = boto3.client("servicediscovery")
 ddb = boto3.client("dynamodb")
@@ -179,6 +183,21 @@ def _dashboard(name):
     return f"https://{REGION}.console.aws.amazon.com/cloudwatch/home?region={REGION}#dashboards/dashboard/{dashboard}"
 
 
+def _metric_data(metric_queries, start, end):
+    """Every page of GetMetricData's results; a query CloudWatch has messages about is logged."""
+    results, kw = [], {}
+    while True:
+        page = cw.get_metric_data(MetricDataQueries=metric_queries,
+                                  StartTime=start, EndTime=end, ScanBy="TimestampAscending", **kw)
+        results += page["MetricDataResults"]
+        for r in page["MetricDataResults"]:
+            if r.get("Messages"):
+                logger.warning(json.dumps({"query": r["Id"], "messages": r["Messages"]}))
+        if not page.get("NextToken"):
+            return results
+        kw["NextToken"] = page["NextToken"]
+
+
 def handler(event, context):
     params = event.get("pathParameters") or {}
     name, target = params.get("name", ""), params.get("target")
@@ -198,17 +217,7 @@ def handler(event, context):
     period = 60 if minutes <= 360 else 300
     start, end = window(minutes, datetime.now(timezone.utc), period)
     series = queries(name, target, period)
-    results, kw = [], {}
-    while True:
-        page = cw.get_metric_data(MetricDataQueries=[q for _, _, _, qs in series for q in qs],
-                                  StartTime=start, EndTime=end, ScanBy="TimestampAscending", **kw)
-        results += page["MetricDataResults"]
-        for r in page["MetricDataResults"]:
-            if r.get("Messages"):
-                print(json.dumps({"query": r["Id"], "messages": r["Messages"]}))
-        if not page.get("NextToken"):
-            break
-        kw["NextToken"] = page["NextToken"]
+    results = _metric_data([q for _, _, _, qs in series for q in qs], start, end)
     return _resp(200, {
         "service": name, "target": target, "periodSeconds": period,
         "from": _iso(start), "to": _iso(end),

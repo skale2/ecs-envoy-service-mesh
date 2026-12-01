@@ -2,7 +2,7 @@
 
 What reads them:
   graph.py:52-54           STAT, off each Envoy's /stats (requests, 4xx/5xx, latency, zone routing)
-  metrics.py:76-123        CloudWatch SEARCHes (the node and edge views, every caller and zone pair)
+  metrics.py:80-127        CloudWatch SEARCHes (the node and edge views, every caller and zone pair)
   cdk/lib/mesh/dashboard.ts:54-74   each service's CloudWatch dashboard
   DIAGNOSTICS below        the stats read through /stats to diagnose the ALB
                            idle-timeout race (dropped requests on the ALB path),
