@@ -743,7 +743,7 @@ def test_every_throttling_code_is_tried_again(clock, code):
             refusals[0] -= 1
             raise ClientError({"Error": {"Code": code, "Message": "Rate exceeded"}}, "CreateStack")
         return "created"
-    assert handler._cfn_call(refused_once) == "created"
+    assert handler._cfn_write(refused_once) == "created"
 
 
 def load_api(method, target="mx-a"):
@@ -799,6 +799,72 @@ def test_a_throttled_read_doesn_t_take_a_starting_service_for_one_with_no_stack(
                                                   "port": {"N": "8080"}, "requestedAt": {"S": "2026-01-01T00:00:00Z"}})
     monkeypatch.setattr(mesh.cfn, "describe_stacks", lambda **kw: (_ for _ in ()).throw(throttled()))
     assert api("DELETE", "one")[0] == 429 and row(mesh) is not None
+
+
+def unreachable(kind):
+    """A connection error botocore raises, by kind: before the request left, or after it may have arrived."""
+    import botocore.exceptions as be
+    return {"endpoint": be.EndpointConnectionError, "connect": be.ConnectTimeoutError,
+            "closed": be.ConnectionClosedError, "read": be.ReadTimeoutError}[kind](endpoint_url="https://cloudformation")
+
+
+def server_error():
+    return ClientError({"Error": {"Code": "InternalFailure", "Message": "internal"},
+                        "ResponseMetadata": {"HTTPStatusCode": 500}}, "DescribeStacks")
+
+
+@pytest.mark.parametrize("error", [lambda: unreachable("endpoint"), lambda: unreachable("connect"),
+                                   lambda: unreachable("closed"), lambda: unreachable("read"), server_error])
+def test_a_read_that_fails_in_transit_or_at_cloudformation_is_tried_again(clock, error):
+    attempts = []
+
+    def read_once_failed():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise error()
+        return "read"
+    assert handler._cfn_read(read_once_failed) == "read" and len(attempts) == 2
+
+
+@pytest.mark.parametrize("kind", ["endpoint", "connect"])
+def test_a_change_that_never_reached_cloudformation_is_sent_again(clock, kind):
+    attempts = []
+
+    def sent_on_the_second_try():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise unreachable(kind)
+        return "deleted"
+    assert handler._cfn_write(sent_on_the_second_try) == "deleted" and len(attempts) == 2
+
+
+@pytest.mark.parametrize("error", [lambda: unreachable("closed"), lambda: unreachable("read"), server_error])
+def test_a_change_that_may_have_arrived_is_not_sent_again_and_says_so(mesh, monkeypatch, clock, error):
+    ready_service(mesh)
+    sent = []
+    monkeypatch.setattr(mesh.cfn, "delete_stack", lambda **kw: sent.append(kw) or (_ for _ in ()).throw(error()))
+    code, out = api("DELETE", "one")
+    assert (code, len(sent)) == (502, 1) and "may or may not have been made" in out["error"]
+
+
+def test_a_create_in_doubt_keeps_its_row_for_the_sweep_to_settle(mesh, monkeypatch, clock):
+    monkeypatch.setattr(mesh.cfn, "create_stack", lambda **kw: (_ for _ in ()).throw(unreachable("read")))
+    assert api("POST", "one")[0] == 502 and row(mesh)["status"] == "CREATING"
+
+
+def test_each_page_of_the_stack_list_is_tried_again_on_its_own(mesh, monkeypatch, clock):
+    pages = {None: {"Stacks": [{"StackName": "mesh-load-a"}], "NextToken": "2"}, "2": {"Stacks": [{"StackName": "x"}]}}
+    calls = []
+
+    def describe_stacks(NextToken=None):
+        calls.append(NextToken)
+        if NextToken == "2" and calls.count("2") == 1:
+            raise unreachable("closed")
+        return pages[NextToken]
+    monkeypatch.setattr(mesh.cfn, "describe_stacks", describe_stacks)
+    monkeypatch.setattr(handler, "_listed_stacks", {"at": float("-inf"), "stacks": []})
+    assert [s["StackName"] for s in handler._all_stacks()] == ["mesh-load-a", "x"] and calls == [None, "2", "2"]
+    assert handler._all_stacks() and calls == [None, "2", "2"]  # within LIST_STACKS_SECONDS: no new listing
 
 
 # API Gateway answers 504 at 29 s; the Handler's timeout is 30 s (cdk/lib/service-api/api.ts).

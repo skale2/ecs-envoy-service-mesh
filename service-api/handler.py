@@ -54,7 +54,8 @@ from datetime import datetime, timezone
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (BotoCoreError, ClientError, ConnectionClosedError, ConnectTimeoutError,
+                                 EndpointConnectionError, ReadTimeoutError)
 
 SERVICE_TEMPLATE_URL = os.environ["SERVICE_TEMPLATE_URL"]
 NLB_SERVICE_TEMPLATE_URL = os.environ["NLB_SERVICE_TEMPLATE_URL"]
@@ -113,6 +114,10 @@ class Busy(Exception):
     """AWS is throttling a call the request needs: try again in a few seconds (429)."""
 
 
+class InDoubt(Exception):
+    """A change was sent and no answer came back: it may have been made (502)."""
+
+
 # CloudFormation takes only a couple of CreateStack, UpdateStack and
 # DeleteStack calls a second per account, so a room's changes at once are
 # throttled, and so are its reads. Every CloudFormation call a request makes,
@@ -127,25 +132,56 @@ AFTER_CFN_SECONDS = 2
 THROTTLED = {"Throttling", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"}
 # This request's deadline for CloudFormation, set by handler().
 _deadline = [None]
+# Connection errors after which the request never reached CloudFormation, so
+# even a change can be sent again; and those after which it may have.
+NOT_SENT = (EndpointConnectionError, ConnectTimeoutError)
+MAYBE_SENT = (ConnectionClosedError, ReadTimeoutError)
 
 
-def _cfn_call(call, **kwargs):
-    """A CloudFormation call, tried again, after a jittered backoff, while it
-    is throttled. No attempt starts past the request's deadline: a call still
-    throttled then is Busy (429). Any other error is raised at once."""
+def _cfn_read(call, **kwargs):
+    """A CloudFormation read: tried again when throttled, when the connection
+    fails or times out, or when CloudFormation fails (5xx)."""
+    return _cfn_call(call, kwargs, change=False)
+
+
+def _cfn_write(call, **kwargs):
+    """A CloudFormation create, update or delete: tried again when throttled,
+    or when it never reached CloudFormation. One that may have arrived is not
+    sent again: the caller is told it may have been made (InDoubt, 502)."""
+    return _cfn_call(call, kwargs, change=True)
+
+
+def _cfn_call(call, kwargs, change):
+    """The call, tried again after a jittered backoff on the errors above. No
+    attempt starts past the request's deadline: a call still failing then is
+    Busy (429). Any other error is raised at once."""
     deadline = _deadline[0] or time.monotonic() + CFN_DEADLINE_SECONDS
     wait = 0.5
     while True:
         try:
             return call(**kwargs)
         except ClientError as e:
-            if e.response["Error"]["Code"] not in THROTTLED:
+            failed = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) >= 500
+            if failed and change:
+                raise InDoubt(_IN_DOUBT) from e
+            if e.response["Error"]["Code"] not in THROTTLED and not failed:
                 raise
-            pause = random.uniform(wait / 2, wait)
-            if time.monotonic() + pause > deadline:
-                raise Busy("CloudFormation is busy with other stacks; try again in a few seconds") from e
-            time.sleep(pause)
-            wait = min(2 * wait, 4)
+            error = e
+        except MAYBE_SENT as e:
+            if change:
+                raise InDoubt(_IN_DOUBT) from e
+            error = e
+        except NOT_SENT as e:
+            error = e
+        pause = random.uniform(wait / 2, wait)
+        if time.monotonic() + pause > deadline:
+            raise Busy("CloudFormation is busy with other stacks; try again in a few seconds") from error
+        time.sleep(pause)
+        wait = min(2 * wait, 4)
+
+
+_IN_DOUBT = ("CloudFormation didn't answer, so the change may or may not have been made: "
+             "look at it with a GET before trying again")
 
 
 def _resp(code, body):
@@ -180,7 +216,7 @@ def _create_stack(stack_name, template_url, **params):
     deleting the service or load test cleans them up.
     """
     try:
-        return _cfn_call(
+        return _cfn_write(
             cfn.create_stack,
             StackName=stack_name,
             TemplateURL=template_url,
@@ -195,7 +231,7 @@ def _stack(stack_name):
     """The stack, or None if there is none. A throttled read is tried again,
     and then is a 429: it is never taken for a stack that isn't there."""
     try:
-        return _cfn_call(cfn.describe_stacks, StackName=stack_name)["Stacks"][0]
+        return _cfn_read(cfn.describe_stacks, StackName=stack_name)["Stacks"][0]
     except cfn.exceptions.ClientError as e:
         if e.response["Error"]["Code"] == "ValidationError":  # "Stack with id ... does not exist"
             return None
@@ -369,6 +405,8 @@ def create_service(name, body, by):
             ServiceName=name, ImageUri=image,
             AppPort=port, DesiredCount=tasks, Revision=_revision(),
         )
+    except InDoubt:
+        raise  # the stack may be there: the row stays, and status.py's sweep settles it
     except Exception:
         _forget(name, at)
         raise
@@ -566,13 +604,13 @@ def _update_stack(name, row, changes):
         return _resp(200, {"name": name, "status": "UNCHANGED"})
     template = _template(_proxy(row))
     # Only parameters the current template still declares can be carried over.
-    declared = {p["ParameterKey"] for p in _cfn_call(cfn.get_template_summary, TemplateURL=template)["Parameters"]}
+    declared = {p["ParameterKey"] for p in _cfn_read(cfn.get_template_summary, TemplateURL=template)["Parameters"]}
     revision = _revision()
     new = {**changes, "Revision": revision}
     params = [{"ParameterKey": k, "UsePreviousValue": True} for k in current if k in declared and k not in new]
     params += [{"ParameterKey": k, "ParameterValue": str(v)} for k, v in new.items()]
     try:
-        _cfn_call(cfn.update_stack, StackName=stack["StackName"], TemplateURL=template, Parameters=params)
+        _cfn_write(cfn.update_stack, StackName=stack["StackName"], TemplateURL=template, Parameters=params)
     except cfn.exceptions.ClientError as e:
         message = e.response["Error"]["Message"]
         if "IN_PROGRESS" in message or "can not be updated" in message:
@@ -615,7 +653,7 @@ def delete_service(name):
         # No stack: it never existed, or it is declared in CDK, where its
         # resources live in the mesh stack and this API can't remove them.
         return _resp(404, {"error": f"service '{name}' is not managed by this API"})
-    _cfn_call(cfn.delete_stack, StackName=f"mesh-svc-{name}")
+    _cfn_write(cfn.delete_stack, StackName=f"mesh-svc-{name}")
     return _resp(202, {"name": name, "status": "DELETING"})
 
 
@@ -1191,7 +1229,7 @@ def _replace_load(target, params, summary):
     try:
         kept = [{"ParameterKey": p["ParameterKey"], "UsePreviousValue": True} for p in stack["Parameters"]
                 if p["ParameterKey"] not in params]  # e.g. ViaEdge, which this API doesn't set
-        _cfn_call(cfn.update_stack, StackName=stack["StackId"], TemplateURL=LOAD_TEMPLATE_URL,
+        _cfn_write(cfn.update_stack, StackName=stack["StackId"], TemplateURL=LOAD_TEMPLATE_URL,
                    Parameters=[{"ParameterKey": k, "ParameterValue": str(v)} for k, v in params.items()] + kept)
     except cfn.exceptions.ClientError as e:
         if "No updates are to be performed" not in str(e):
@@ -1238,10 +1276,31 @@ def get_load(target):
     })
 
 
+# Every stack in the account, as last listed, for GET /load: a room's
+# dashboards poll it, and a fresh list is one DescribeStacks per 100 stacks.
+LIST_STACKS_SECONDS = 3
+_listed_stacks = {"at": float("-inf"), "stacks": []}
+
+
+def _all_stacks():
+    """Every stack, a page at a time, each page tried again on its own."""
+    if time.monotonic() - _listed_stacks["at"] < LIST_STACKS_SECONDS:
+        return _listed_stacks["stacks"]
+    stacks, token = [], None
+    while True:
+        page = _cfn_read(cfn.describe_stacks, **({"NextToken": token} if token else {}))
+        stacks += page["Stacks"]
+        token = page.get("NextToken")
+        if not token:
+            break
+    _listed_stacks.update(at=time.monotonic(), stacks=stacks)
+    return stacks
+
+
 def list_loads():
     """Every load test with its settings: one DescribeStacks pass, which
     returns parameters too, and no log reads, so it is cheap to poll."""
-    stacks = _cfn_call(lambda: [s for page in cfn.get_paginator("describe_stacks").paginate() for s in page["Stacks"]])
+    stacks = _all_stacks()
     loads = sorted(
         (
             {"target": s["StackName"][len("mesh-load-"):], "status": _load_status(s["StackStatus"]),
@@ -1262,7 +1321,7 @@ def delete_load(target):
     if stack["StackStatus"].startswith("UPDATE") and stack["StackStatus"].endswith("_IN_PROGRESS"):
         # CloudFormation refuses to delete a stack mid-update, as just after a replace.
         return _resp(409, {"error": f"the load test against '{target}' is changing; try again in a minute"})
-    _cfn_call(cfn.delete_stack, StackName=f"mesh-load-{target}")
+    _cfn_write(cfn.delete_stack, StackName=f"mesh-load-{target}")
     return _resp(202, {"target": target, "status": "STOPPING"})
 
 
@@ -1305,5 +1364,7 @@ def handler(event, context):
         return _resp(400, {"error": str(e)})
     except Busy as e:
         return _resp(429, {"error": str(e)})
+    except InDoubt as e:
+        return _resp(502, {"error": str(e)})
     finally:
         _deadline[0] = None
