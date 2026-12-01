@@ -4,11 +4,12 @@ cdk.out/
 cdk.context.json
 .cdk.staging/
 
-# TypeScript build output
-*.js
-*.d.ts
-*.d.ts.map
-!cdk/jest.config.js
+# TypeScript build output. tsc writes it to cdk/cdk.out (above); these catch
+# an in-place build.
+cdk/bin/**/*.js
+cdk/lib/**/*.js
+cdk/**/*.d.ts
+cdk/**/*.d.ts.map
 
 # Python
 __pycache__/
@@ -16,10 +17,16 @@ __pycache__/
 *.pyo
 .venv/
 *.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Go: the sample app built in place
+/sample-services/demo/demo
 
 # Environment / secrets
 .env
 .env.*
+github.token
 
 # OS
 .DS_Store
@@ -30,7 +37,6 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
-github.token
 
 # Local output
 nohup.out
