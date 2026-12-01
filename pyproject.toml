@@ -1,0 +1,18 @@
+# Tool settings only. Each Python directory deploys as it is: service-api/ and
+# xds-transformer/ as Lambda functions, envoy-sidecar/refresh.py in the image.
+
+[tool.ruff]
+line-length = 120
+# The Lambda functions' runtime; the sidecar image's python3 is newer.
+target-version = "py311"
+
+[tool.ruff.lint]
+# pycodestyle's errors and warnings, and pyflakes.
+select = ["E", "W", "F"]
+
+[tool.black]
+line-length = 120
+target-version = ["py311"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
