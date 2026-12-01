@@ -642,7 +642,7 @@ def _describe_task(task):
         found = ecs.describe_tasks(cluster=CLUSTER, tasks=[task])["tasks"]
         return found[0] if found else None
     found = _cached(_tasks, task.rsplit("/", 1)[-1], fetch)
-    if found and not (found["lastStatus"] == "RUNNING" and _app(found).get("runtimeId")):
+    if found and not (found["lastStatus"] == "RUNNING" and _container(found, "app").get("runtimeId")):
         _tasks.pop(task.rsplit("/", 1)[-1], None)
     return found
 
@@ -657,12 +657,9 @@ def _forget_task(task):
     _instances.pop(task.get("containerInstanceArn"), None)
 
 
-def _app(task):
-    return next((c for c in task["containers"] if c["name"] == "app"), {})
-
-
-def _envoy(task):
-    return next((c for c in task["containers"] if c["name"] == "envoy"), {})
+def _container(task, name):
+    """The task's container of that name, or {} if it has none."""
+    return next((c for c in task["containers"] if c["name"] == name), {})
 
 
 # The containers of a task a command may run in. The third, cw-agent, has no shell.
@@ -670,10 +667,6 @@ EXEC_CONTAINERS = ("app", "envoy")
 # Who a command runs as in the envoy container: nobody. Its default user, envoy
 # (101), may sudo, and the container has NET_ADMIN.
 ENVOY_EXEC_USER = "65534:65534"
-
-
-def _container(task, name):
-    return next((c for c in task["containers"] if c["name"] == name), {})
 
 
 def _pick_task(name, task_id):
@@ -819,7 +812,7 @@ def _run(task, cmd, listing=None, container="app"):
         if listing:
             # As root, with the envoy container's NET_ADMIN. Every word is one
             # _iptables allows, and no shell reads them in the container.
-            line = f"docker exec -u 0 {_envoy(task)['runtimeId']} {' '.join(listing)}"
+            line = f"docker exec -u 0 {_container(task, 'envoy')['runtimeId']} {' '.join(listing)}"
         else:
             # The command goes to `sh -c` inside the container as one argument, so
             # pipes and quoting behave as they would in a local shell.
