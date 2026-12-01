@@ -23,6 +23,7 @@ never got its stack's ID: a row whose stack is there is that stack's, and one
 whose POST never started a stack is removed, so it isn't listed forever.
 """
 import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -30,6 +31,9 @@ import boto3
 
 REGISTRY_TABLE = os.environ["REGISTRY_TABLE"]
 PREFIX = "mesh-svc-"
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 cfn = boto3.client("cloudformation")
 ddb = boto3.client("dynamodb")
@@ -96,7 +100,7 @@ def sweep():
                 else:
                     unstarted(item)
             except Exception as e:  # one row's trouble doesn't stop the rest
-                print(json.dumps({"service": item["name"]["S"], "sweep_error": str(e)}))
+                logger.exception(json.dumps({"service": item["name"]["S"], "sweep_error": str(e)}))
 
 
 def unstarted(item):
@@ -116,7 +120,7 @@ def unstarted(item):
                         ConditionExpression="#status = :creating AND attribute_not_exists(#stackId) AND #at = :at",
                         ExpressionAttributeNames={"#status": "status", "#stackId": "stackId", "#at": "requestedAt"},
                         ExpressionAttributeValues={":creating": {"S": "CREATING"}, ":at": item["requestedAt"]})
-        print(json.dumps({"service": name, "removed": "never started"}))
+        logger.info(json.dumps({"service": name, "removed": "never started"}))
     except ddb.exceptions.ConditionalCheckFailedException:
         pass
 
@@ -132,7 +136,7 @@ def reconcile(stack_id, event_status):
     fields = {f: (t, params[k]) for k, (f, t) in FROM_STACK.items() if params.get(k)}
     created = stack["CreationTime"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") \
         if stack.get("CreationTime") else ""
-    print(json.dumps({"service": name, "event": event_status, "stack": status}))
+    logger.info(json.dumps({"service": name, "event": event_status, "stack": status}))
 
     write = lambda *a, **kw: _write(name, stack_id, created, *a, **kw)  # noqa: E731
     if status == "DELETE_COMPLETE":
@@ -184,4 +188,4 @@ def _write(name, stack_id, created, status=None, reason=None, unless_revision=No
                         ConditionExpression=condition, ExpressionAttributeNames=names,
                         ExpressionAttributeValues=values)
     except ddb.exceptions.ConditionalCheckFailedException:
-        print(json.dumps({"service": name, "skipped": status or "delete"}))
+        logger.info(json.dumps({"service": name, "skipped": status or "delete"}))
