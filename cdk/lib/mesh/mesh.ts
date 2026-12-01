@@ -104,38 +104,12 @@ export class Mesh extends Construct {
     const meshDomain = `${props.prefix}.mesh`;
     const edgePorts = props.edgeProxyPorts ?? [DEFAULT_APP_PORT];
 
-    // -------------------------------------------------------
-    // SSM VPC endpoints (required for ECS Exec in private subnets)
-    // -------------------------------------------------------
-    vpc.addInterfaceEndpoint('SsmEndpoint', {
-      service: ec2.InterfaceVpcEndpointAwsService.SSM,
-    });
-    vpc.addInterfaceEndpoint('SsmMessagesEndpoint', {
-      service: ec2.InterfaceVpcEndpointAwsService.SSM_MESSAGES,
-    });
-    // Every proxy polls S3 for config every 5 seconds, so S3 traffic grows
-    // with the mesh while the NAT gateway it would otherwise cross does not.
-    // A gateway endpoint routes it inside the VPC instead, and costs nothing.
-    vpc.addGatewayEndpoint('S3Endpoint', {
-      service: ec2.GatewayVpcEndpointAwsService.S3,
-    });
+    addVpcEndpoints(vpc);
 
     // -------------------------------------------------------
     // ECS Cluster with EC2 capacity
     // -------------------------------------------------------
-    const clusterSg = new ec2.SecurityGroup(this, 'ClusterSg', {
-      vpc,
-      description: 'ECS cluster instances',
-      allowAllOutbound: true,
-    });
-    // nosec: Allow-all intra-VPC for demo debuggability (e.g., direct task IP access
-    // from bastion). For production, restrict to specific ports: 8080 (app), 15000
-    // (Envoy), 9901 (admin/health checks), 8126/UDP (StatsD).
-    clusterSg.addIngressRule(
-      ec2.Peer.ipv4(vpc.vpcCidrBlock),
-      ec2.Port.allTraffic(),
-      'Allow all intra-VPC traffic',
-    );
+    const clusterSg = intraVpcSecurityGroup(this, 'ClusterSg', vpc, 'ECS cluster instances');
 
     // Every host boots the same way. The latency pool's hosts get their own
     // copy, because joining a capacity provider adds that group's own line.
@@ -243,19 +217,7 @@ export class Mesh extends Construct {
     }
 
     // Task security group (shared by all awsvpc tasks)
-    const taskSg = new ec2.SecurityGroup(this, 'TaskSg', {
-      vpc,
-      description: 'ECS tasks (awsvpc mode)',
-      allowAllOutbound: true,
-    });
-    // nosec: Allow-all intra-VPC for demo debuggability (e.g., direct task IP access
-    // from bastion). For production, restrict to specific ports: 8080 (app), 15000
-    // (Envoy), 9901 (admin/health checks), 8126/UDP (StatsD).
-    taskSg.addIngressRule(
-      ec2.Peer.ipv4(vpc.vpcCidrBlock),
-      ec2.Port.allTraffic(),
-      'Allow all intra-VPC traffic',
-    );
+    const taskSg = intraVpcSecurityGroup(this, 'TaskSg', vpc, 'ECS tasks (awsvpc mode)');
 
     // Shared execution role
     const executionRole = new iam.Role(this, 'TaskExecutionRole', {
@@ -422,4 +384,37 @@ export class Mesh extends Construct {
       });
     }
   }
+}
+
+/**
+ * The VPC endpoints the mesh's private subnets need. SSM's are required for
+ * ECS Exec.
+ */
+function addVpcEndpoints(vpc: ec2.IVpc): void {
+  vpc.addInterfaceEndpoint('SsmEndpoint', {
+    service: ec2.InterfaceVpcEndpointAwsService.SSM,
+  });
+  vpc.addInterfaceEndpoint('SsmMessagesEndpoint', {
+    service: ec2.InterfaceVpcEndpointAwsService.SSM_MESSAGES,
+  });
+  // Every proxy polls S3 for config every 5 seconds, so S3 traffic grows
+  // with the mesh while the NAT gateway it would otherwise cross does not.
+  // A gateway endpoint routes it inside the VPC instead, and costs nothing.
+  vpc.addGatewayEndpoint('S3Endpoint', {
+    service: ec2.GatewayVpcEndpointAwsService.S3,
+  });
+}
+
+/** A security group that admits all traffic from inside the VPC. */
+function intraVpcSecurityGroup(scope: Construct, id: string, vpc: ec2.IVpc, description: string): ec2.SecurityGroup {
+  const securityGroup = new ec2.SecurityGroup(scope, id, { vpc, description, allowAllOutbound: true });
+  // nosec: Allow-all intra-VPC for demo debuggability (e.g., direct task IP access
+  // from bastion). For production, restrict to specific ports: 8080 (app), 15000
+  // (Envoy), 9901 (admin/health checks), 8126/UDP (StatsD).
+  securityGroup.addIngressRule(
+    ec2.Peer.ipv4(vpc.vpcCidrBlock),
+    ec2.Port.allTraffic(),
+    'Allow all intra-VPC traffic',
+  );
+  return securityGroup;
 }
