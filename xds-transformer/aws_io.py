@@ -138,13 +138,12 @@ def tasks_not_stopping(cluster, task_ids):
     return {task["taskArn"].rsplit("/", 1)[1] for task in described if task["desiredStatus"] == "RUNNING"}
 
 
-def upload_if_changed(bucket, key, content):
-    """Write content to S3 as YAML, unless S3 already holds these exact bytes.
+def upload_if_changed(bucket, key, body):
+    """Write the bytes to S3, unless S3 already holds them.
 
     An unchanged file keeps its ETag, so every sidecar keeps getting 304s.
     Returns whether it wrote.
     """
-    body = dump(content)
     if current_etag(bucket, key) == md5(body):
         return False
     s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/x-yaml")

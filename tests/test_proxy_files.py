@@ -27,6 +27,7 @@ def slept(monkeypatch):
     monkeypatch.setattr(transformer.time, "sleep", sleeps.append)
     monkeypatch.setattr(transformer, "_last_publish", [float("-inf")])
     monkeypatch.setattr(transformer, "_written_at", {})
+    monkeypatch.setattr(transformer, "_built", {})
     monkeypatch.setattr(transformer, "PER_SERVICE", True)
     monkeypatch.setattr(transformer.status_snapshot, "write", lambda *args: None)
     return sleeps
@@ -129,6 +130,19 @@ def test_an_unchanged_pass_writes_nothing(s3, monkeypatch):
     run(monkeypatch, s3, {**MESH, "a": service(["b"])}, generators=["b-load"])
     run(monkeypatch, s3, {**MESH, "a": service(["b"])}, generators=["b-load"])
     assert s3.ops("put") == [] and s3.ops("delete") == []
+
+
+def test_a_scope_whose_services_are_as_they_were_is_not_built_again(s3, monkeypatch):
+    mesh = {**MESH, "a": service(["b"])}
+    run(monkeypatch, s3, mesh, generators=["b-load", "c-load"])
+    before = {scope: id(built) for scope, (_, built) in transformer._built.items()}
+    run(monkeypatch, s3, mesh, {**TASKS, "c": [task("10.0.0.8")]}, generators=["b-load", "c-load"])
+    rebuilt = sorted(scope for scope, (_, built) in transformer._built.items() if before.get(scope) != id(built))
+    assert rebuilt == [("a", "b", "c"), ("c",)]  # the whole mesh, and c-load's; not a's (a, b), nor b-load's
+    assert sorted(own_puts(s3)) == sorted(f"{OWN}/{p}/eds.yaml" for p in ("b", "c", "c-load", "edge-proxy"))
+    run(monkeypatch, s3, {**mesh, "lb": service(proxy="alb", address="lb.example")}, {**TASKS, "c": [task("10.0.0.8")]},
+        generators=["b-load", "c-load"])
+    assert "lb" in clusters(files(s3, "b")["cds.yaml"]) and "lb" not in clusters(files(s3, "a")["cds.yaml"])
 
 
 def test_endpoints_go_up_before_clusters_and_clusters_before_routes(s3, monkeypatch):

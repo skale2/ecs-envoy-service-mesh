@@ -24,6 +24,7 @@ version, for proxies from before per-service files too:
   mesh/xds/services/<name>/cluster.yaml  its cluster, and the route to it
 """
 
+import json
 import logging
 import os
 import time
@@ -106,15 +107,10 @@ def generate_and_upload(services):
     names = [name for name in sorted(services) if not starting(services[name]) or tasks.get(name)]
     endpoints = {name: tasks[name] for name in names if name in tasks}
 
-    files = [
-        ("mesh/eds.yaml", build_endpoints_config(endpoints, REGION)),
-        ("mesh/cds.yaml", build_clusters_config(names, balanced)),
-        ("mesh/lds.yaml", build_listeners_config()),
-        ("mesh/rds.yaml", build_routes_config(names, MESH_DOMAIN)),
-    ]
-    for key, content in files:
-        if aws_io.upload_if_changed(BUCKET, key, content):
-            logger.info("uploaded %s", key)
+    # The whole mesh's four files: those of a proxy that calls every service.
+    for name, body in proxy_files(tuple(names), endpoints, balanced).items():
+        if aws_io.upload_if_changed(BUCKET, f"mesh/{name}", body):
+            logger.info("uploaded mesh/%s", name)
     try:
         publish_proxy_files(services, names, endpoints, balanced)
     finally:  # proxies from before per-service files get every change regardless
@@ -139,13 +135,12 @@ def publish_proxy_files(services, names, endpoints, balanced):
     Files that no proxy needs any more, a deleted service's, are removed.
     """
     proxies = proxy_names(services) if PER_SERVICE else []
-    built, files = {}, {}
+    files = {}
     for proxy in proxies:
-        scope = tuple(calls(proxy, services, names))
-        if scope not in built:  # most proxies share one scope: the whole mesh
-            built[scope] = proxy_files(scope, endpoints, balanced)
-        for name, body in built[scope].items():
+        for name, body in proxy_files(tuple(calls(proxy, services, names)), endpoints, balanced).items():
             files[f"{PROXY_FILES}/{proxy}/{name}"] = body
+    for scope in set(_built) - {tuple(calls(proxy, services, names)) for proxy in proxies} - {tuple(names)}:
+        del _built[scope]
     etags = aws_io.list_etags(BUCKET, PROXY_FILES + "/")
     for kind in ("eds.yaml", "cds.yaml", "lds.yaml", "rds.yaml"):
         put_paced({key: body for key, body in files.items() if key.endswith("/" + kind)}, etags)
@@ -184,16 +179,25 @@ def calls(proxy, services, names):
     return [name for name in names if name in wanted]
 
 
+# Each scope's four files as last built, and what they were built from: most
+# passes change few services, and YAML is slow to write, so a scope whose
+# services are as they were isn't built again. Most proxies share one scope,
+# the whole mesh.
+_built = {}
+
+
 def proxy_files(scope, endpoints, balanced):
-    """The four files for the services in `scope`, as bytes. For the whole
-    mesh, these are byte for byte mesh/{eds,cds,lds,rds}.yaml."""
-    return {
-        "eds.yaml": aws_io.dump(build_endpoints_config(
-            {name: endpoints.get(name, []) for name in scope if name not in balanced}, REGION)),
-        "cds.yaml": aws_io.dump(build_clusters_config(scope, balanced)),
-        "lds.yaml": aws_io.dump(build_listeners_config()),
-        "rds.yaml": aws_io.dump(build_routes_config(scope, MESH_DOMAIN)),
-    }
+    """The four files for the services in `scope`, as bytes, endpoints first."""
+    inputs = json.dumps([[name, endpoints.get(name), balanced.get(name)] for name in scope], sort_keys=True)
+    if _built.get(scope, (None,))[0] != inputs:
+        _built[scope] = (inputs, {
+            "eds.yaml": aws_io.dump(build_endpoints_config(
+                {name: endpoints.get(name, []) for name in scope if name not in balanced}, REGION)),
+            "cds.yaml": aws_io.dump(build_clusters_config(scope, balanced)),
+            "lds.yaml": aws_io.dump(build_listeners_config()),
+            "rds.yaml": aws_io.dump(build_routes_config(scope, MESH_DOMAIN)),
+        })
+    return _built[scope][1]
 
 
 def put_paced(batch, etags):
