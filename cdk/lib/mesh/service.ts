@@ -174,6 +174,7 @@ export class MeshService extends Construct {
   }
 }
 
+/** The log driver for one of the task's containers, by the container's name. */
 type Logging = (container: string) => ecs.LogDriver;
 
 /**
@@ -210,7 +211,8 @@ function addTaskDefinition(
   return taskDef;
 }
 
-function importRole(scope: Construct, id: string, arn: string) {
+/** One of the mesh's shared roles, imported immutable: no service adds to its policies. */
+function importRole(scope: Construct, id: string, arn: string): iam.IRole {
   return iam.Role.fromRoleArn(scope, id, arn, { mutable: false });
 }
 
