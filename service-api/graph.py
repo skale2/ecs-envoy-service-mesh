@@ -113,6 +113,7 @@ def recent_counters():
 
 
 def _remember_counters(counters):
+    """Keep this answer's counters, which /replicas reads (recent_counters)."""
     global _counters_at, _counters_seen
     _counters_seen, _counters_at = counters, time.monotonic()
 
@@ -217,6 +218,7 @@ def _status(name, rows, tasks):
 
 
 def _kind(name, balanced):
+    """What the node is: the edge proxy, a service behind an nlb or an alb, a load generator, or a service."""
     if name == "edge-proxy":
         return "edge"
     if name in balanced:
@@ -245,6 +247,7 @@ def _counters(tasks, balanced, nodes):
 
 
 def handler(event, context):
+    """GET /graph: every service in the mesh as a node, and each task's counters."""
     # This function also serves GET /services/{name}/replicas, which reads
     # the calling Envoys' admin endpoints and so has to run in the VPC too, and
     # the metrics routes, which sit beside it for the same callers.

@@ -145,6 +145,8 @@ def _resp(code, body):
 
 
 def _int(body, key, default, lo, hi):
+    """body[key] as an integer from lo to hi, or `default` if the body leaves
+    it out; a default of None makes it required. Anything else is a BadRequest."""
     value = body.get(key, default)
     if value is None:
         raise BadRequest(f"{key} is required")
@@ -626,6 +628,7 @@ _instances = {}  # container instance ARN -> (expires, EC2 instance ID)
 
 
 def _cached(cache, key, fetch):
+    """cache[key] until it expires; else fetch()'s answer, kept CACHE_SECONDS unless it is None."""
     hit = cache.get(key)
     if hit and hit[0] > time.time():
         return hit[1]
@@ -649,11 +652,13 @@ def _describe_task(task):
 
 
 def _instance_id(container_instance_arn):
+    """The EC2 instance an ECS container instance is."""
     return _cached(_instances, container_instance_arn, lambda: ecs.describe_container_instances(
         cluster=CLUSTER, containerInstances=[container_instance_arn])["containerInstances"][0]["ec2InstanceId"])
 
 
 def _forget_task(task):
+    """Drop the task and its host from the caches: using them has just failed."""
     _tasks.pop(task["taskArn"].rsplit("/", 1)[-1], None)
     _instances.pop(task.get("containerInstanceArn"), None)
 
@@ -930,6 +935,7 @@ def _fit(stdout):
 # ---------------------------------------------------------------------------
 
 def _load_status(stack_status, has_results=False, running=0):
+    """A load test's status from its stack's: STOPPING, FAILED, RUNNING or STARTING."""
     if stack_status.startswith("DELETE"):
         return "STOPPING"
     if "FAILED" in stack_status or "ROLLBACK" in stack_status:
@@ -978,6 +984,7 @@ def _generator_cpu(task_tps):
 
 
 def _epoch(stamp):
+    """Seconds since the epoch of a UTC ISO 8601 time, to the second."""
     return datetime.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
 
 
@@ -1100,6 +1107,7 @@ def _log_events(group, start, chunk):
 
 
 def create_load(target, body):
+    """Start a load test against a READY service, or move the one running onto these settings."""
     row = _registry_row(target) if NAME_RE.match(target) else None
     if not row:
         return _resp(404, {"error": f"service '{target}' is not in the mesh"})
@@ -1179,6 +1187,7 @@ def _load_settings(stack):
 
 
 def get_load(target):
+    """A load test's settings, its status, and its latest result windows."""
     stack = _stack(f"mesh-load-{target}")
     if not stack:
         return _resp(404, {"error": f"no load test against '{target}'"})
@@ -1215,6 +1224,7 @@ def list_loads():
 
 
 def delete_load(target):
+    """Delete the load test's stack, and with it its generators."""
     stack = _stack(f"mesh-load-{target}")
     if not stack:
         return _resp(404, {"error": f"no load test against '{target}'"})
@@ -1245,6 +1255,8 @@ ROUTES = {
 
 
 def handler(event, context):
+    """API Gateway's entrypoint: the route's answer, or a 400 for a bad request
+    and a 429 for one AWS is throttling."""
     route = ROUTES.get((event["httpMethod"], event["resource"]))
     if not route:
         return _resp(405, {"error": f"unsupported route {event['httpMethod']} {event['resource']}"})

@@ -76,6 +76,8 @@ def _graph():
 
 
 def _viewer_ips(name):
+    """viewers() among the mesh's tasks, from the last /graph's counters if
+    they are recent, or else from every task's stats, read now."""
     graph = _graph()
     tasks = graph._tasks()
     counters = graph.recent_counters()
@@ -91,6 +93,7 @@ def _viewer_ips(name):
 
 
 def _clusters(ip):
+    """One task's Envoy /clusters, or None if it doesn't answer."""
     url = f"http://{ip}:{ADMIN_PORT}/clusters"
     try:
         with urllib.request.urlopen(url, timeout=2) as r:  # nosec B310 - fixed http URL to a task IP
@@ -104,6 +107,7 @@ def _resp(code, body):
 
 
 def handler(event, context):
+    """GET /services/{name}/replicas."""
     name = event["pathParameters"]["name"]
     item = ddb.get_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}).get("Item")
     if not item:

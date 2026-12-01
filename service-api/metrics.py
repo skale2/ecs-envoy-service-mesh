@@ -133,6 +133,7 @@ def _same_zone(calls, period):
 
 
 def window(minutes, now, period):
+    """(start, end) of the last `minutes` that have settled, ending on a period boundary."""
     end = now - SETTLE
     end = end.replace(second=0, microsecond=0) - timedelta(minutes=end.minute % (period // 60))
     return end - timedelta(minutes=minutes), end
@@ -165,17 +166,20 @@ def _resp(code, body):
 
 
 def _mesh_services():
+    """Every service Cloud Map has in the mesh's namespace."""
     return {s["Name"] for page in sd.get_paginator("list_services").paginate(
                 Filters=[{"Name": "NAMESPACE_ID", "Values": [NAMESPACE_ID]}])
             for s in page["Services"]}
 
 
 def _proxy(name):
+    """The service's proxy, from its registry row: envoy, nlb or alb."""
     item = ddb.get_item(TableName=REGISTRY_TABLE, Key={"name": {"S": name}}).get("Item") or {}
     return item.get("proxy", {}).get("S", "envoy")
 
 
 def _dashboard(name):
+    """The console URL of the service's CloudWatch dashboard, or None if it has none."""
     dashboard = f"mesh-{name}"
     entries = cw.list_dashboards(DashboardNamePrefix=dashboard)["DashboardEntries"]
     if not any(e["DashboardName"] == dashboard for e in entries):
@@ -199,6 +203,7 @@ def _metric_data(metric_queries, start, end):
 
 
 def handler(event, context):
+    """GET /services/{name}/metrics[/{target}]?minutes=: the node view, or the edge view to `target`."""
     params = event.get("pathParameters") or {}
     name, target = params.get("name", ""), params.get("target")
     try:
