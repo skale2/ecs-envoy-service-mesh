@@ -1,0 +1,27 @@
+# Lints and tests the Python: the service API, the control plane and the
+# sidecar's sync loop. Settings are in pyproject.toml.
+name: python
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # The Lambda functions' runtime.
+          python-version: "3.11"
+      - name: Install the linter and what the tests import
+        # moto 5 renamed mock_dynamodb, which test_lifecycle.py uses.
+        run: python -m pip install ruff pytest boto3 pyyaml "moto>=4.2,<5"
+      - name: Lint
+        run: ruff check .
+      - name: Test
+        run: python -m pytest -q
