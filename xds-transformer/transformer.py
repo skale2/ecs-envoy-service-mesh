@@ -5,11 +5,17 @@ are (AWS Cloud Map), turns that into Envoy's clusters, endpoints, listener and
 routes, and writes them to the S3 bucket, where every proxy in the mesh picks
 up its share.
 
-It writes the config twice over. mesh/{cds,eds,lds,rds}.yaml is the whole
-mesh in four files, for proxies from before shards. Under mesh/xds/ it is in
-shards that change only when their own service does, and a manifest names
-every shard's version, so a proxy polls one small object and fetches only the
-shards that changed:
+It writes the config three ways. Each proxy has four files of its own, with
+only the services it calls, and it polls those:
+
+  mesh/services/<proxy>/{eds,cds,lds,rds}.yaml
+
+A service's proxy gets what its row says it calls (dependsOn), or the whole
+mesh if it says nothing; a load generator, its target; the edge proxy, the
+whole mesh. mesh/{cds,eds,lds,rds}.yaml is the whole mesh in four files, for
+proxies from before per-service files. Under mesh/xds/ it is in shards that
+change only when their own service does, and a manifest names every shard's
+version, for proxies from before per-service files too:
 
   mesh/xds/manifest.json.gz          every service, for any proxy
   mesh/xds/manifests/<name>.json.gz  only what <name> calls, if its row says (dependsOn)
@@ -109,7 +115,100 @@ def generate_and_upload(services):
     for key, content in files:
         if aws_io.upload_if_changed(BUCKET, key, content):
             logger.info("uploaded %s", key)
-    publish_shards(services, names, endpoints, balanced)
+    try:
+        publish_proxy_files(services, names, endpoints, balanced)
+    finally:  # proxies from before per-service files get every change regardless
+        publish_shards(services, names, endpoints, balanced)
+
+
+PROXY_FILES = "mesh/services"
+EDGE_PROXY = "edge-proxy"
+# "0" turns the per-service files off: the transformer removes them, and every
+# proxy falls back to the mesh-wide config on its next poll.
+PER_SERVICE = os.environ.get("PER_SERVICE_XDS", "1") != "0"
+# When each per-service file was last written, so none is written twice in a second.
+_written_at = {}
+
+
+def publish_proxy_files(services, names, endpoints, balanced):
+    """Each proxy's own four files, with only what it calls (see calls).
+
+    Only files whose bytes changed are written, so a change to one service
+    rewrites the files of the proxies that call it and no others. Endpoints go
+    up before the clusters that name them, and clusters before the routes.
+    Files that no proxy needs any more, a deleted service's, are removed.
+    """
+    proxies = proxy_names(services) if PER_SERVICE else []
+    built, files = {}, {}
+    for proxy in proxies:
+        scope = tuple(calls(proxy, services, names))
+        if scope not in built:  # most proxies share one scope: the whole mesh
+            built[scope] = proxy_files(scope, endpoints, balanced)
+        for name, body in built[scope].items():
+            files[f"{PROXY_FILES}/{proxy}/{name}"] = body
+    etags = aws_io.list_etags(BUCKET, PROXY_FILES + "/")
+    for kind in ("eds.yaml", "cds.yaml", "lds.yaml", "rds.yaml"):
+        put_paced({key: body for key, body in files.items() if key.endswith("/" + kind)}, etags)
+    for key in sorted(set(etags) - set(files)):
+        aws_io.delete(BUCKET, key)
+        logger.info("removed %s", key)
+
+
+def proxy_names(services):
+    """Every proxy that reads the mesh's config: each mesh service's sidecars,
+    each load generator's (<target>-load, which has no row of its own), and
+    the edge proxy."""
+    sidecars = [name for name in sorted(services) if services[name]["proxy"] == "envoy"]
+    generators = [name for name in aws_io.namespace_names(NAMESPACE_ID)
+                  if name.endswith("-load") and name[:-len("-load")] in services]
+    return sidecars + sorted(generators) + [EDGE_PROXY]
+
+
+def calls(proxy, services, names):
+    """The services a proxy gets the config of, in the mesh's order.
+
+    A load generator calls its target alone, even one still starting, whose
+    cluster is then empty. A service that says nothing gets the whole mesh, as
+    the edge proxy does. One that says gets those services and itself (its
+    own endpoints are its zone-aware local cluster); a call to any other takes
+    the passthrough route to the edge proxy, which has every service. That
+    holds only on the edge's ports, so a service on another port is in every
+    service's scope, declared or not.
+    """
+    if proxy.endswith("-load"):
+        return [proxy[:-len("-load")]]
+    declared = None if proxy == EDGE_PROXY else services[proxy].get("dependsOn")
+    if declared is None:
+        return names
+    wanted = set(declared) | {proxy} | {name for name in names if services[name]["port"] not in EDGE_PORTS}
+    return [name for name in names if name in wanted]
+
+
+def proxy_files(scope, endpoints, balanced):
+    """The four files for the services in `scope`, as bytes. For the whole
+    mesh, these are byte for byte mesh/{eds,cds,lds,rds}.yaml."""
+    return {
+        "eds.yaml": aws_io.dump(build_endpoints_config(
+            {name: endpoints.get(name, []) for name in scope if name not in balanced}, REGION)),
+        "cds.yaml": aws_io.dump(build_clusters_config(scope, balanced)),
+        "lds.yaml": aws_io.dump(build_listeners_config()),
+        "rds.yaml": aws_io.dump(build_routes_config(scope, MESH_DOMAIN)),
+    }
+
+
+def put_paced(batch, etags):
+    """Write the files whose bytes changed, 8 at a time, waiting first until
+    none of them was written less than a second ago."""
+    changed = {key: body for key, body in batch.items() if etags.get(key) != aws_io.md5(body)}
+    last = max((_written_at.get(key, float("-inf")) for key in changed), default=float("-inf"))
+    wait = last + MIN_PASS_SECONDS - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda kv: aws_io.put_if_changed(BUCKET, *kv, etags), changed.items()))
+    for key in changed:
+        _written_at[key] = time.monotonic()
+        logger.info("uploaded %s", key)
 
 
 XDS = "mesh/xds"

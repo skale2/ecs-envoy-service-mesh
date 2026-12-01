@@ -102,7 +102,9 @@ MESH = {"a": service(), "b": service(), "c": service()}
 
 @pytest.fixture(autouse=True)
 def slept(monkeypatch):
-    """The pass floor's sleeps, recorded rather than slept."""
+    """The pass floor's sleeps, recorded rather than slept. These tests are of
+    the mesh-wide layout alone, without per-service files (test_proxy_files)."""
+    monkeypatch.setattr(transformer, "PER_SERVICE", False)
     sleeps = []
     monkeypatch.setattr(transformer.time, "sleep", sleeps.append)
     monkeypatch.setattr(transformer, "_last_publish", [float("-inf")])
@@ -147,7 +149,7 @@ def test_a_change_to_one_service_rewrites_only_its_shard_and_the_manifest(s3, mo
 def test_an_unchanged_pass_writes_nothing(s3, monkeypatch):
     run(monkeypatch, s3)
     run(monkeypatch, s3)
-    assert s3.ops("put") == [] and s3.ops("list") == [f"{XDS}/"]
+    assert s3.ops("put") == [] and s3.ops("list") == ["mesh/services/", f"{XDS}/"]
 
 
 def test_a_service_that_declares_its_calls_gets_a_manifest_of_just_those_and_itself(s3, monkeypatch):

@@ -68,6 +68,7 @@ def generate(monkeypatch, services, endpoints):
     monkeypatch.setattr(transformer.aws_io, "upload_if_changed",
                         lambda bucket, key, content: written.__setitem__(key, content) or True)
     monkeypatch.setattr(transformer, "publish_shards", lambda *args: None)  # see test_per_service_xds
+    monkeypatch.setattr(transformer, "publish_proxy_files", lambda *args: None)  # see test_proxy_files
     transformer.generate_and_upload({n: s for n, s in services.items()
                                      if transformer.routable(s) or transformer.starting(s)})
     clusters = [c["name"] for c in written["mesh/cds.yaml"]["resources"] if c["name"] != "passthrough"]
@@ -101,6 +102,7 @@ def test_a_deploying_row_with_no_tasks_gets_no_route(monkeypatch):
     monkeypatch.setattr(transformer.aws_io, "upload_if_changed",
                         lambda bucket, key, content: written.__setitem__(key, content) or True)
     monkeypatch.setattr(transformer, "publish_shards", lambda *args: None)  # see test_per_service_xds
+    monkeypatch.setattr(transformer, "publish_proxy_files", lambda *args: None)  # see test_proxy_files
     transformer.generate_and_upload(services)
     hosts = [h["name"] for h in written["mesh/rds.yaml"]["resources"][0]["virtual_hosts"]]
     clusters = [c["name"] for c in written["mesh/cds.yaml"]["resources"]]
