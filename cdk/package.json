@@ -1,13 +1,11 @@
 {
   "name": "envoy-mesh-cdk",
   "version": "1.0.0",
-  "bin": {
-    "app": "bin/app.ts"
-  },
+  "private": true,
   "scripts": {
-    "build": "tsc",
     "cdk": "cdk",
-    "synth:templates": "npx ts-node --prefer-ts-exts bin/templates.ts"
+    "typecheck": "tsc",
+    "synth:templates": "ts-node --prefer-ts-exts bin/templates.ts"
   },
   "dependencies": {
     "aws-cdk-lib": "^2.170.0",
