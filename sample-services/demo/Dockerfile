@@ -1,3 +1,5 @@
+# A static binary (CGO_ENABLED=0), so it needs nothing from the image it runs
+# on; -trimpath and -s -w leave out build paths and debug symbols.
 FROM public.ecr.aws/docker/library/golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod *.go ./

@@ -13,6 +13,14 @@
 // sets the leaf's latency and response size, and every hop before it adds
 // only what forwarding costs. POST works the same as GET.
 //
+// It reads its environment, falling back to the defaults in parentheses:
+//
+//	SERVICE_NAME          the name it answers as ("unknown")
+//	APP_PORT              the port it listens on (8080)
+//	MESH_DOMAIN           the suffix that makes a service's name its address (demo.mesh)
+//	DEFAULT_TARGET_PORT   the port it calls other services on (8080)
+//	SELF_MEASURE=1        count its own calls (stats.go); off by default
+//
 // The program has no idea a mesh exists. It calls b.demo.mesh like any
 // hostname; iptables in the task sends the connection to the local Envoy
 // sidecar, and Envoy routes it to one of b's tasks and counts the call. Run
