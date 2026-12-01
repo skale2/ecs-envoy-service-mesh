@@ -1,14 +1,14 @@
 # shellcheck shell=bash
-# Command-line client for the mesh API. Works in bash and zsh.
+# Command-line client for the mesh's service API. Works in bash and zsh.
 #
 #   source scripts/mesh.sh
 #   mesh help
 #
-# Needs awscurl and credentials for the account the mesh is in. The API
-# endpoint is read from the mesh stack's outputs on first use and exported as
-# MESH_API, so later commands skip the lookup; set it yourself to skip it
-# entirely, or set MESH_STACK if the stack has another name. Every command
-# exports AWS_REGION=us-west-2 (or MESH_REGION, if set).
+# Needs the AWS CLI, awscurl, python3 and credentials for the mesh's account.
+# The API endpoint is read from the mesh stack's outputs on first use and
+# exported as MESH_API, so later commands skip the lookup; set it yourself to
+# skip it entirely, or set MESH_STACK if the stack has another name. Every
+# command exports AWS_REGION=us-west-2 (or MESH_REGION, if set).
 #
 # MESH_PROFILE names the AWS profile every mesh command uses, without changing
 # AWS_PROFILE for the rest of your shell. Point it at a profile whose
