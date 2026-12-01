@@ -113,25 +113,8 @@ export class Mesh extends Construct {
 
     // Every host boots the same way. The latency pool's hosts get their own
     // copy, because joining a capacity provider adds that group's own line.
-    const userData = ec2.UserData.forLinux();
-    const perfUserData = props.perfCapacity ? ec2.UserData.forLinux() : undefined;
-    const addHostCommands = (...commands: string[]) =>
-      [userData, perfUserData].forEach(data => data?.addCommands(...commands));
-    addHostCommands('echo ECS_ENABLE_TASK_ENI_TRUNKING=true >> /etc/ecs/ecs.config');
-    // A task starts from the image the host already has, which the boot
-    // pre-pull below fetches, instead of asking the registry first (about 10 s
-    // per task). The mesh's own images are tagged by content hash, so a cached
-    // copy is never stale. A mutable tag is not re-pulled where a host has it
-    // cached: the CloudWatch agent's :latest stays at the copy a host pulled when
-    // it booted, and a user's own image needs an immutable tag or a digest.
-    addHostCommands('echo ECS_IMAGE_PULL_BEHAVIOR=prefer-cached >> /etc/ecs/ecs.config');
-    // Envoy holds an inotify instance per file it watches, one per service's
-    // endpoints, and every sidecar runs as UID 101. Linux's default of 128 per
-    // user runs out with a few sidecars on a host, and Envoy aborts.
-    addHostCommands(
-      'echo fs.inotify.max_user_instances=8192 > /etc/sysctl.d/90-envoy.conf',
-      'sysctl -p /etc/sysctl.d/90-envoy.conf',
-    );
+    const userData = hostUserData();
+    const perfUserData = props.perfCapacity && hostUserData();
 
     // Security controls (implementation priority):
     // 1. CRITICAL: IMDSv2 enforced (requireImdsv2: true) — prevents SSRF-based
@@ -147,24 +130,14 @@ export class Mesh extends Construct {
         iam.ManagedPolicy.fromAwsManagedPolicyName('AmazonSSMManagedInstanceCore'),
       ],
     });
-    const launchTemplate = new ec2.LaunchTemplate(this, 'LaunchTemplate', {
-      instanceType: props.instanceType ?? new ec2.InstanceType('t3.medium'),
-      // Cached in cdk.context.json, like the bastion's: the fleet's AMI changes
-      // only when the cache is refreshed, not whenever AWS publishes a new one.
-      machineImage: ecs.EcsOptimizedImage.amazonLinux2023(ecs.AmiHardwareType.STANDARD, { cachedInContext: true }),
-      securityGroup: clusterSg,
-      requireImdsv2: true,
-      userData,
-      role: instanceRole,
-    });
-
-    const asg = new autoscaling.AutoScalingGroup(this, 'AsgCapacity', {
+    const asg = addHostGroup(this, '', {
       vpc,
-      launchTemplate,
+      instanceType: props.instanceType ?? new ec2.InstanceType('t3.medium'),
       minCapacity: props.minCapacity ?? 2,
       maxCapacity: props.maxCapacity ?? 4,
-      newInstancesProtectedFromScaleIn: true,
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      securityGroup: clusterSg,
+      role: instanceRole,
+      userData,
     });
 
     this.cluster = new ecs.Cluster(this, 'Cluster', {
@@ -193,21 +166,14 @@ export class Mesh extends Construct {
     // without termination protection the group picks any host, and managed
     // draining moves that host's task.
     if (props.perfCapacity && perfUserData) {
-      const perfLaunchTemplate = new ec2.LaunchTemplate(this, 'PerfLaunchTemplate', {
-        instanceType: props.perfCapacity.instanceType,
-        machineImage: ecs.EcsOptimizedImage.amazonLinux2023(ecs.AmiHardwareType.STANDARD, { cachedInContext: true }),
-        securityGroup: clusterSg,
-        requireImdsv2: true,
-        userData: perfUserData,
-        role: instanceRole,
-      });
-      const perfAsg = new autoscaling.AutoScalingGroup(this, 'PerfAsgCapacity', {
+      const perfAsg = addHostGroup(this, 'Perf', {
         vpc,
-        launchTemplate: perfLaunchTemplate,
+        instanceType: props.perfCapacity.instanceType,
         minCapacity: 0,
         maxCapacity: props.perfCapacity.maxCapacity,
-        newInstancesProtectedFromScaleIn: true,
-        vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+        securityGroup: clusterSg,
+        role: instanceRole,
+        userData: perfUserData,
       });
       this.perfCapacityProvider = new ecs.AsgCapacityProvider(this, 'PerfAsgCapacityProvider', {
         autoScalingGroup: perfAsg,
@@ -265,18 +231,16 @@ export class Mesh extends Construct {
       directory: props.envoySidecarDir,
     });
 
-    // Pull the images every task needs while the instance boots, not while
-    // someone waits for a service. A failed pull only costs latency later.
-    const registry = `${cdk.Stack.of(this).account}.dkr.ecr.${cdk.Stack.of(this).region}.amazonaws.com`;
-    addHostCommands(
-      'for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done',
-      `aws ecr get-login-password --region ${cdk.Stack.of(this).region} | docker login --username AWS --password-stdin ${registry} || true`,
-      ...[
-        envoySidecarImage.imageUri,
-        CLOUDWATCH_AGENT_IMAGE,
-        ...(props.prePullImages ?? []),
-      ].map(image => `docker pull ${image} || true`),
-    );
+    // The images every task needs, pulled at the end of each host's boot,
+    // after the lines that joined it to the cluster.
+    const prePull = prePullCommands(cdk.Stack.of(this), [
+      envoySidecarImage.imageUri,
+      CLOUDWATCH_AGENT_IMAGE,
+      ...(props.prePullImages ?? []),
+    ]);
+    for (const data of [userData, perfUserData]) {
+      data?.addCommands(...prePull);
+    }
 
 
     // -------------------------------------------------------
@@ -417,4 +381,80 @@ function intraVpcSecurityGroup(scope: Construct, id: string, vpc: ec2.IVpc, desc
     'Allow all intra-VPC traffic',
   );
   return securityGroup;
+}
+
+/**
+ * A host's boot script, as far as joining the cluster, which adds the lines
+ * that join it.
+ */
+function hostUserData(): ec2.UserData {
+  const userData = ec2.UserData.forLinux();
+  userData.addCommands(
+    'echo ECS_ENABLE_TASK_ENI_TRUNKING=true >> /etc/ecs/ecs.config',
+    // A task starts from the image the host already has, which the boot
+    // pre-pull (prePullCommands) fetches, instead of asking the registry first
+    // (about 10 s per task). The mesh's own images are tagged by content hash,
+    // so a cached copy is never stale. A mutable tag is not re-pulled where a
+    // host has it cached: the CloudWatch agent's :latest stays at the copy a
+    // host pulled when it booted, and a user's own image needs an immutable
+    // tag or a digest.
+    'echo ECS_IMAGE_PULL_BEHAVIOR=prefer-cached >> /etc/ecs/ecs.config',
+    // Envoy holds an inotify instance per file it watches, one per service's
+    // endpoints, and every sidecar runs as UID 101. Linux's default of 128 per
+    // user runs out with a few sidecars on a host, and Envoy aborts.
+    'echo fs.inotify.max_user_instances=8192 > /etc/sysctl.d/90-envoy.conf',
+    'sysctl -p /etc/sysctl.d/90-envoy.conf',
+  );
+  return userData;
+}
+
+/**
+ * Pulls the images while the host boots, not while someone waits for a
+ * service. A failed pull only costs latency later.
+ */
+function prePullCommands(stack: cdk.Stack, images: string[]): string[] {
+  const registry = `${stack.account}.dkr.ecr.${stack.region}.amazonaws.com`;
+  return [
+    'for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done',
+    `aws ecr get-login-password --region ${stack.region} | docker login --username AWS --password-stdin ${registry} || true`,
+    ...images.map((image) => `docker pull ${image} || true`),
+  ];
+}
+
+/** What one pool of hosts is made of. */
+interface HostGroupProps {
+  readonly vpc: ec2.IVpc;
+  readonly instanceType: ec2.InstanceType;
+  readonly minCapacity: number;
+  readonly maxCapacity: number;
+  readonly securityGroup: ec2.ISecurityGroup;
+  readonly role: iam.IRole;
+  /** The pool's own boot script: joining a capacity provider adds the group's own line. */
+  readonly userData: ec2.UserData;
+}
+
+/**
+ * A pool of hosts: `<idPrefix>LaunchTemplate` and the Auto Scaling group that
+ * launches it, `<idPrefix>AsgCapacity`. New hosts start protected from
+ * scale-in, which a capacity provider's managed termination protection needs.
+ */
+function addHostGroup(scope: Construct, idPrefix: string, props: HostGroupProps): autoscaling.AutoScalingGroup {
+  const launchTemplate = new ec2.LaunchTemplate(scope, `${idPrefix}LaunchTemplate`, {
+    instanceType: props.instanceType,
+    // Cached in cdk.context.json, like the bastion's: the fleet's AMI changes
+    // only when the cache is refreshed, not whenever AWS publishes a new one.
+    machineImage: ecs.EcsOptimizedImage.amazonLinux2023(ecs.AmiHardwareType.STANDARD, { cachedInContext: true }),
+    securityGroup: props.securityGroup,
+    requireImdsv2: true,
+    userData: props.userData,
+    role: props.role,
+  });
+  return new autoscaling.AutoScalingGroup(scope, `${idPrefix}AsgCapacity`, {
+    vpc: props.vpc,
+    launchTemplate,
+    minCapacity: props.minCapacity,
+    maxCapacity: props.maxCapacity,
+    newInstancesProtectedFromScaleIn: true,
+    vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+  });
 }
