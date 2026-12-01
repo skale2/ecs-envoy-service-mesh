@@ -6,7 +6,8 @@ import os
 import pytest
 
 HERE = os.path.dirname(__file__)
-TEMPLATES = ["service-template.json", "nlb-service-template.json", "alb-service-template.json", "load-template.json"]
+SERVICE_TEMPLATES = ["service-template.json", "nlb-service-template.json", "alb-service-template.json"]
+TEMPLATES = SERVICE_TEMPLATES + ["load-template.json"]
 WITH_SIDECAR = ("service-template.json", "load-template.json")
 
 
@@ -56,7 +57,6 @@ def test_a_task_too_big_for_a_host_is_refused():
     assert caps["nlb-service-template.json"] == caps["alb-service-template.json"] == 4096
 
 
-
 def test_the_api_s_cpu_limits_are_the_templates():
     import sys
     sys.path.insert(0, os.path.join(HERE, "..", "service-api"))
@@ -74,9 +74,11 @@ def test_via_edge_drops_only_the_load_generator_s_envoy():
     t = json.load(open(os.path.join(HERE, "..", "service-api", "load-template.json")))
     assert t["Parameters"]["ViaEdge"]["Default"] == "false"
     assert t["Conditions"]["ViaEdge"] == {"Fn::Equals": [{"Ref": "ViaEdge"}, "true"]}
-    cds = next(r for r in t["Resources"].values() if r["Type"] == "AWS::ECS::TaskDefinition")["Properties"]["ContainerDefinitions"]
+    task_definition = next(r for r in t["Resources"].values() if r["Type"] == "AWS::ECS::TaskDefinition")
+    cds = task_definition["Properties"]["ContainerDefinitions"]
     dropped = [c for c in cds if "Fn::If" in c]
-    assert len(dropped) == 1 and dropped[0]["Fn::If"][0] == "ViaEdge" and dropped[0]["Fn::If"][1] == {"Ref": "AWS::NoValue"}
+    assert len(dropped) == 1
+    assert dropped[0]["Fn::If"][0] == "ViaEdge" and dropped[0]["Fn::If"][1] == {"Ref": "AWS::NoValue"}
     assert dropped[0]["Fn::If"][2]["Name"] == "envoy"
     app = next(c for c in cds if c.get("Name") == "app")
     assert app["DependsOn"]["Fn::If"][:2] == ["ViaEdge", {"Ref": "AWS::NoValue"}]
@@ -95,8 +97,10 @@ def test_the_task_definition_names_its_log_group_without_waiting_for_it(template
 
 # The stack names the API creates (service-api/handler.py), and the parameter
 # each template's name comes from.
-FAMILY_OF = {"service-template.json": ("mesh-svc", "ServiceName"), "nlb-service-template.json": ("mesh-svc", "ServiceName"),
-             "alb-service-template.json": ("mesh-svc", "ServiceName"), "load-template.json": ("mesh-load", "Target")}
+FAMILY_OF = {"service-template.json": ("mesh-svc", "ServiceName"),
+             "nlb-service-template.json": ("mesh-svc", "ServiceName"),
+             "alb-service-template.json": ("mesh-svc", "ServiceName"),
+             "load-template.json": ("mesh-load", "Target")}
 
 
 @pytest.mark.parametrize("template", TEMPLATES)
@@ -109,7 +113,7 @@ def test_each_stack_s_task_definition_has_a_family_of_its_own(template):
     assert td["Properties"]["Family"] == {"Fn::Join": ["-", [prefix, {"Ref": parameter}]]}
 
 
-@pytest.mark.parametrize("template", ["service-template.json", "nlb-service-template.json", "alb-service-template.json"])
+@pytest.mark.parametrize("template", SERVICE_TEMPLATES)
 def test_the_ecs_service_names_its_cloud_map_service_by_id_not_by_attribute(template):
     """CloudFormation resolves a GetAtt on the Cloud Map service by reading it
     back, and Cloud Map throttles that read to about one a second per account:

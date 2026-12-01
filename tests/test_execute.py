@@ -119,7 +119,7 @@ def ssm(monkeypatch):
     def get(**kw):
         calls["get"].append(kw)
         answer = answers.pop(0) if answers else {"Status": "Success", "ResponseCode": 0,
-                                                  "StandardOutputContent": "ok", "StandardErrorContent": ""}
+                                                 "StandardOutputContent": "ok", "StandardErrorContent": ""}
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -131,6 +131,7 @@ def counting(ecs):
     seen = {"describe_tasks": 0, "describe_container_instances": 0}
     for op in seen:
         real = getattr(ecs, op)
+
         def wrapped(*a, _op=op, _real=real, **kw):
             seen[_op] += 1
             return _real(*a, **kw)
@@ -302,7 +303,7 @@ def test_a_response_keeps_non_ascii_characters_as_they_are():
     assert handler._resp(200, {"stdout": "é"})["body"] == '{"stdout": "é"}'
 
 
-# --------------------------------------------------------------------------- iptables: list-only, in the envoy container
+# -------------------------------------------------------------------------- iptables: list-only, in the envoy container
 
 @pytest.mark.parametrize("cmd", [
     "iptables -t nat -L -n -v", "iptables -S", "iptables -L ENVOY_EGRESS -n -v -x --line-numbers",
@@ -354,7 +355,8 @@ def test_without_a_container_the_call_and_its_answer_are_as_before(ecs, ssm):
     assert "container" not in body
     assert ssm.calls["send"][0]["Parameters"]["commands"] == ["docker exec a7286 sh -c 'hostname'"]
     body = json.loads(handler.execute_command("envoy-b", "hostname", SECOND, "app")["body"])
-    assert body["container"] == "app" and ssm.calls["send"][1]["Parameters"]["commands"] == ["docker exec a7286 sh -c 'hostname'"]
+    assert body["container"] == "app"
+    assert ssm.calls["send"][1]["Parameters"]["commands"] == ["docker exec a7286 sh -c 'hostname'"]
 
 
 def test_an_iptables_listing_runs_in_envoy_as_root_whichever_container_is_named(ecs, ssm):

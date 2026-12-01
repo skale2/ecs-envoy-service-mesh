@@ -23,7 +23,8 @@ import yaml
 
 HERE = os.path.dirname(__file__)
 ROOT = os.path.join(HERE, "..")
-for var, value in (("NAMESPACE_ID", "ns-test"), ("REGISTRY_TABLE", "registry-test"), ("AWS_DEFAULT_REGION", "us-west-2")):
+for var, value in (("NAMESPACE_ID", "ns-test"), ("REGISTRY_TABLE", "registry-test"),
+                   ("AWS_DEFAULT_REGION", "us-west-2")):
     os.environ.setdefault(var, value)
 sys.path.insert(0, os.path.join(ROOT, "service-api"))
 import graph  # noqa: E402
