@@ -1,0 +1,30 @@
+# Editor settings that match how the files are already written.
+# https://editorconfig.org
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.py]
+indent_size = 4
+
+# gofmt indents with tabs.
+[*.go]
+indent_style = tab
+indent_size = 4
+
+[Dockerfile]
+indent_size = 4
+
+# The sidecar's entrypoint, its sudoers file and the Envoy YAML indent by 4.
+[envoy-sidecar/{entrypoint.sh,sudoers,*.yaml}]
+indent_size = 4
+
+# Two trailing spaces are a line break in Markdown.
+[*.md]
+trim_trailing_whitespace = false
