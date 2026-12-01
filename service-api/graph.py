@@ -112,6 +112,11 @@ def recent_counters():
     return _counters_seen if time.monotonic() - _counters_at <= TASKS_TTL else None
 
 
+def _remember_counters(counters):
+    global _counters_at, _counters_seen
+    _counters_seen, _counters_at = counters, time.monotonic()
+
+
 _namespace_name = None
 
 
@@ -218,6 +223,26 @@ def _kind(name, balanced):
     return "load" if name.endswith("-load") else "service"
 
 
+def _read(task, balanced):
+    """One task's {target: counters}: its Envoy's, or its app's if a load balancer fronts it."""
+    service, ip = task
+    if service in balanced:
+        return _mark(_app_stats(ip, balanced[service][0]), "app")
+    return _mark(_stats(ip), "envoy")
+
+
+def _counters(tasks, balanced, nodes):
+    """Every task's counters for each target that is a node, the tasks read side by side."""
+    return [
+        {"source": source, "task": ip, "target": target, **values}
+        for (source, ip), by_target in zip(tasks, pool.map(lambda task: _read(task, balanced), tasks))
+        for target, values in by_target.items()
+        # "passthrough" is traffic leaving the mesh; a target that is not a
+        # node is a service that was just deleted.
+        if target in nodes
+    ]
+
+
 def handler(event, context):
     # This function also serves GET /services/{name}/replicas, which reads
     # the calling Envoys' admin endpoints and so has to run in the VPC too, and
@@ -232,23 +257,8 @@ def handler(event, context):
     tasks_per_service = Counter(service for service, _ in tasks)
     waiting = {name: 0 for name, (_, _, status) in rows.items()
                if status in SHOWN_WITHOUT_TASKS and name not in tasks_per_service}
-
-    def read(task):
-        service, ip = task
-        if service in balanced:
-            return _mark(_app_stats(ip, balanced[service][0]), "app")
-        return _mark(_stats(ip), "envoy")
-
-    counters = [
-        {"source": source, "task": ip, "target": target, **values}
-        for (source, ip), by_target in zip(tasks, pool.map(read, tasks))
-        for target, values in by_target.items()
-        # "passthrough" is traffic leaving the mesh; a target that is not a
-        # node is a service that was just deleted.
-        if target in tasks_per_service
-    ]
-    global _counters_at, _counters_seen
-    _counters_seen, _counters_at = counters, time.monotonic()
+    counters = _counters(tasks, balanced, tasks_per_service)
+    _remember_counters(counters)
 
     return {
         "statusCode": 200,
